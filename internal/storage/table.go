@@ -70,6 +70,17 @@ func SerializeRow(schema *Schema, row *Row, buf []byte) (int, error) {
 	offset := 0
 	for i, col := range schema.Columns {
 		val := row.Values[i]
+		// Write null flag byte: 1 = NULL, 0 = not NULL
+		if offset+1 > len(buf) {
+			return 0, fmt.Errorf("buffer overflow serializing null flag")
+		}
+		if val.IsNull {
+			buf[offset] = 1
+			offset++
+			continue
+		}
+		buf[offset] = 0
+		offset++
 		switch col.Type {
 		case ColumnTypeInt:
 			if offset+4 > len(buf) {
@@ -100,6 +111,16 @@ func DeserializeRow(schema *Schema, buf []byte) (*Row, int, error) {
 	offset := 0
 
 	for i, col := range schema.Columns {
+		// Read null flag byte
+		if offset+1 > len(buf) {
+			return nil, 0, fmt.Errorf("buffer underflow reading null flag")
+		}
+		if buf[offset] == 1 {
+			row.Values[i] = Value{Type: col.Type, IsNull: true}
+			offset++
+			continue
+		}
+		offset++
 		switch col.Type {
 		case ColumnTypeInt:
 			if offset+4 > len(buf) {

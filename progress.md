@@ -247,3 +247,24 @@
 - VM テスト追加（4テスト）: `TestLimitOnly`, `TestLimitOffset`, `TestLimitOffsetBeyondRows`, `TestLimitWithOrderBy`
 - 本家SQLite比較テスト追加（1テスト）: `TestCompareLimitOffset` — 7パターン（LIMIT のみ、LIMIT + OFFSET、WHERE付き、ORDER BY DESC、ORDER BY + LIMIT + OFFSET、OFFSET 超過、LIMIT 0）
 - `make quality` 全パス確認済み
+
+### Task 19: NULL リテラルと IS NULL / IS NOT NULL の実装
+- Lexer/Parser に `NULL`, `IS`, `NOT` キーワードを追加: `token.go`
+- AST に `NullLiteral`, `IsNullExpr`, `IsNotNullExpr` ノードを追加: `ast.go`
+- `parseComparison` に `IS [NOT] NULL` 構文の解析を実装: `parser.go`
+- `parsePrimaryExpression` に `NULL` リテラル対応を追加
+- シリアライズ/デシリアライズにNULLフラグバイト（1バイト）を追加: `table.go`
+  - 各カラムの前にフラグバイト（0=非NULL, 1=NULL）を書き込み
+  - デシリアライズ時にフラグを読み取り、NULLの場合はデータ読み込みをスキップ
+- VM に NULL 評価ロジックを実装: `vm.go`
+  - `evalLiteral`: `NullLiteral` → `Value{IsNull: true}` を返却
+  - `resolveValue`: `NullLiteral` 対応
+  - `evalWhere`: `IsNullExpr` / `IsNotNullExpr` 対応
+  - `evalComparison`: NULLを含む比較は常に false を返却（SQL標準準拠）
+  - `compareValues`: NULL のソート順序（NULLは最小値として扱う）
+  - `formatValue`: NULL は空文字列として出力
+- カラムリスト付き INSERT で省略カラムに NULL をデフォルトセット
+- パーサーテスト追加（4ケース）: `TestParseNullAndIsNull` — NULL リテラル、IS NULL、IS NOT NULL、AND との組み合わせ
+- VM テスト追加（5テスト）: `TestInsertNullLiteral`, `TestIsNull`, `TestIsNotNull`, `TestNullComparison`, `TestInsertColumnListNullDefault`
+- 本家SQLite比較テスト追加（1テスト）: `TestCompareNullIsNull` — IS NULL, IS NOT NULL, SELECT * with NULLs, 省略カラムの NULL, NULL=NULL, AND組み合わせ
+- `make quality` 全パス確認済み

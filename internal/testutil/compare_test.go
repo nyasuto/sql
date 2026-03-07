@@ -630,6 +630,76 @@ func TestCompareTransactionRollbackUpdate(t *testing.T) {
 	selectAndCompare(t, v, db, "SELECT * FROM t")
 }
 
+// compareResultsNullAware checks that our engine's output matches SQLite's output,
+// treating SQLite's "<nil>" as equivalent to our "" for NULL values.
+func compareResultsNullAware(t *testing.T, label string, ours *vm.Result, sqliteRows [][]string) {
+	t.Helper()
+
+	if len(ours.Rows) != len(sqliteRows) {
+		t.Errorf("[%s] row count mismatch: ours=%d, sqlite=%d", label, len(ours.Rows), len(sqliteRows))
+		return
+	}
+
+	for i, ourRow := range ours.Rows {
+		sqliteRow := sqliteRows[i]
+		if len(ourRow) != len(sqliteRow) {
+			t.Errorf("[%s] row %d column count mismatch: ours=%d, sqlite=%d", label, i, len(ourRow), len(sqliteRow))
+			continue
+		}
+		for j := range ourRow {
+			oVal := ourRow[j]
+			sVal := sqliteRow[j]
+			// Normalize: SQLite returns "<nil>" for NULL, we return ""
+			if sVal == "<nil>" {
+				sVal = ""
+			}
+			if oVal != sVal {
+				t.Errorf("[%s] row %d col %d mismatch: ours=%q, sqlite=%q", label, i, j, oVal, sVal)
+			}
+		}
+	}
+}
+
+func TestCompareNullIsNull(t *testing.T) {
+	v, db := newTestEnv(t)
+
+	execBoth(t, v, db, "CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT, val INTEGER)")
+	execBoth(t, v, db, "INSERT INTO t VALUES (1, NULL, 10)")
+	execBoth(t, v, db, "INSERT INTO t VALUES (2, 'Bob', NULL)")
+	execBoth(t, v, db, "INSERT INTO t VALUES (3, 'Charlie', 30)")
+
+	// IS NULL
+	oursResult := execOurs(t, v, "SELECT id FROM t WHERE name IS NULL")
+	sqliteResult := execSQLiteQuery(t, db, "SELECT id FROM t WHERE name IS NULL")
+	compareResults(t, "IS NULL", oursResult, sqliteResult)
+
+	// IS NOT NULL
+	oursResult = execOurs(t, v, "SELECT id FROM t WHERE name IS NOT NULL")
+	sqliteResult = execSQLiteQuery(t, db, "SELECT id FROM t WHERE name IS NOT NULL")
+	compareResults(t, "IS NOT NULL", oursResult, sqliteResult)
+
+	// SELECT * with NULL values
+	oursResult = execOurs(t, v, "SELECT * FROM t")
+	sqliteResult = execSQLiteQuery(t, db, "SELECT * FROM t")
+	compareResultsNullAware(t, "SELECT * with NULLs", oursResult, sqliteResult)
+
+	// Column-list INSERT with omitted columns (NULL default)
+	execBoth(t, v, db, "INSERT INTO t (id, name) VALUES (4, 'Dave')")
+	oursResult = execOurs(t, v, "SELECT id FROM t WHERE val IS NULL")
+	sqliteResult = execSQLiteQuery(t, db, "SELECT id FROM t WHERE val IS NULL")
+	compareResults(t, "omitted column IS NULL", oursResult, sqliteResult)
+
+	// NULL comparison (NULL = NULL should be false)
+	oursResult = execOurs(t, v, "SELECT id FROM t WHERE name = name")
+	sqliteResult = execSQLiteQuery(t, db, "SELECT id FROM t WHERE name = name")
+	compareResults(t, "NULL=NULL false", oursResult, sqliteResult)
+
+	// IS NULL with AND
+	oursResult = execOurs(t, v, "SELECT id FROM t WHERE name IS NOT NULL AND val IS NOT NULL")
+	sqliteResult = execSQLiteQuery(t, db, "SELECT id FROM t WHERE name IS NOT NULL AND val IS NOT NULL")
+	compareResults(t, "IS NOT NULL AND IS NOT NULL", oursResult, sqliteResult)
+}
+
 func TestCompareLimitOffset(t *testing.T) {
 	v, db := newTestEnv(t)
 

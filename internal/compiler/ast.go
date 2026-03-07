@@ -116,6 +116,25 @@ type StringLiteral struct {
 
 func (*StringLiteral) exprNode() {}
 
+// NullLiteral represents the NULL keyword.
+type NullLiteral struct{}
+
+func (*NullLiteral) exprNode() {}
+
+// IsNullExpr represents expr IS NULL.
+type IsNullExpr struct {
+	Expr Expression
+}
+
+func (*IsNullExpr) exprNode() {}
+
+// IsNotNullExpr represents expr IS NOT NULL.
+type IsNotNullExpr struct {
+	Expr Expression
+}
+
+func (*IsNotNullExpr) exprNode() {}
+
 // FunctionCallExpr represents a function call (e.g., COUNT(*), MIN(col)).
 type FunctionCallExpr struct {
 	Name string

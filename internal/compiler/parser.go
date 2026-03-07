@@ -400,6 +400,19 @@ func (p *Parser) parseComparison() (Expression, error) {
 			return nil, err
 		}
 		return &BinaryExpr{Left: left, Op: op, Right: right}, nil
+	case TokenIs:
+		p.nextToken() // skip IS
+		if p.current.Type == TokenNot {
+			p.nextToken() // skip NOT
+			if err := p.expect(TokenNull); err != nil {
+				return nil, fmt.Errorf("expected NULL after IS NOT: %w", err)
+			}
+			return &IsNotNullExpr{Expr: left}, nil
+		}
+		if err := p.expect(TokenNull); err != nil {
+			return nil, fmt.Errorf("expected NULL after IS: %w", err)
+		}
+		return &IsNullExpr{Expr: left}, nil
 	}
 
 	return left, nil
@@ -423,6 +436,9 @@ func (p *Parser) parsePrimaryExpression() (Expression, error) {
 		expr := &StringLiteral{Value: p.current.Literal}
 		p.nextToken()
 		return expr, nil
+	case TokenNull:
+		p.nextToken()
+		return &NullLiteral{}, nil
 	case TokenStar:
 		expr := &StarExpr{}
 		p.nextToken()

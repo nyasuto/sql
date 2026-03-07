@@ -175,9 +175,13 @@ func (vm *VM) execInsert(stmt *compiler.InsertStatement) (*Result, error) {
 	row := &storage.Row{Values: make([]storage.Value, len(schema.Columns))}
 
 	if len(stmt.Columns) > 0 {
-		// Column list specified: map values to columns
+		// Column list specified: map values to columns, unspecified columns get NULL
 		if len(stmt.Columns) != len(stmt.Values) {
 			return nil, fmt.Errorf("column count (%d) does not match value count (%d)", len(stmt.Columns), len(stmt.Values))
+		}
+		// Initialize all columns to NULL
+		for i := range schema.Columns {
+			row.Values[i] = storage.Value{Type: schema.Columns[i].Type, IsNull: true}
 		}
 		for i, colName := range stmt.Columns {
 			colIdx := findColumn(schema, colName)
@@ -782,6 +786,8 @@ func evalLiteral(expr compiler.Expression, colType string) (storage.Value, error
 		return storage.Value{Type: storage.ColumnTypeInt, IntVal: int32(n)}, nil
 	case *compiler.StringLiteral:
 		return storage.Value{Type: storage.ColumnTypeText, StrVal: e.Value}, nil
+	case *compiler.NullLiteral:
+		return storage.Value{Type: colType, IsNull: true}, nil
 	default:
 		return storage.Value{}, fmt.Errorf("unsupported value expression: %T", expr)
 	}
@@ -814,6 +820,18 @@ func evalWhere(schema *storage.Schema, row *storage.Row, expr compiler.Expressio
 		default:
 			return false, fmt.Errorf("unsupported binary operator in WHERE")
 		}
+	case *compiler.IsNullExpr:
+		val, err := resolveValue(schema, row, e.Expr)
+		if err != nil {
+			return false, err
+		}
+		return val.IsNull, nil
+	case *compiler.IsNotNullExpr:
+		val, err := resolveValue(schema, row, e.Expr)
+		if err != nil {
+			return false, err
+		}
+		return !val.IsNull, nil
 	default:
 		return false, fmt.Errorf("unsupported WHERE expression: %T", expr)
 	}
@@ -827,6 +845,11 @@ func evalComparison(schema *storage.Schema, row *storage.Row, expr *compiler.Bin
 	rightVal, err := resolveValue(schema, row, expr.Right)
 	if err != nil {
 		return false, err
+	}
+
+	// SQL standard: any comparison with NULL yields false
+	if leftVal.IsNull || rightVal.IsNull {
+		return false, nil
 	}
 
 	cmp, err := compareValues(leftVal, rightVal)
@@ -868,12 +891,27 @@ func resolveValue(schema *storage.Schema, row *storage.Row, expr compiler.Expres
 		return storage.Value{Type: storage.ColumnTypeInt, IntVal: int32(n)}, nil
 	case *compiler.StringLiteral:
 		return storage.Value{Type: storage.ColumnTypeText, StrVal: e.Value}, nil
+	case *compiler.NullLiteral:
+		return storage.Value{IsNull: true}, nil
 	default:
 		return storage.Value{}, fmt.Errorf("unsupported expression in comparison: %T", expr)
 	}
 }
 
 func compareValues(a, b storage.Value) (int, error) {
+	// NULL comparisons: NULL sorts lower than any value (for ORDER BY).
+	// For WHERE equality/inequality, evalComparison will return false for any
+	// comparison involving NULL, which matches SQL standard behavior.
+	if a.IsNull && b.IsNull {
+		return 0, nil
+	}
+	if a.IsNull {
+		return -1, nil
+	}
+	if b.IsNull {
+		return 1, nil
+	}
+
 	if a.Type == storage.ColumnTypeInt && b.Type == storage.ColumnTypeInt {
 		if a.IntVal < b.IntVal {
 			return -1, nil
@@ -1092,6 +1130,9 @@ func (vm *VM) execRollback() (*Result, error) {
 }
 
 func formatValue(v storage.Value) string {
+	if v.IsNull {
+		return ""
+	}
 	switch v.Type {
 	case storage.ColumnTypeInt:
 		return strconv.FormatInt(int64(v.IntVal), 10)

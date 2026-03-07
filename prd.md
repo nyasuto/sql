@@ -107,7 +107,7 @@ Go言語を用いてゼロからSQLiteライクなデータベースエンジン
 
 ### Phase 7: SQL準拠性・DDL拡充
 
-- [ ] **Task 19: NULL リテラルと IS NULL / IS NOT NULL の実装**
+- [x] **Task 19: NULL リテラルと IS NULL / IS NOT NULL の実装**
   - Step 1: `TokenNull`, `TokenIs`, `TokenNot` を追加。`NullLiteral` / `IsNullExpr` / `IsNotNullExpr` をASTに追加。パーサーテスト追加。
   - Step 2: VMでのNULL評価（`evalLiteral`, `evalWhere`, `compareValues`, `formatValue`）を実装。VMテスト追加。
   - Step 3: カラムリスト付きINSERTで省略カラムにNULLをデフォルトセット。本家SQLiteとの比較テスト追加。

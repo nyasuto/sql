@@ -965,3 +965,99 @@ func TestLimitWithOrderBy(t *testing.T) {
 		t.Errorf("unexpected order: %v, %v, %v", sel.Rows[0], sel.Rows[1], sel.Rows[2])
 	}
 }
+
+// --- NULL tests ---
+
+func TestInsertNullLiteral(t *testing.T) {
+	v := newTestVM()
+	execSQL(t, v, "CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT, val INTEGER)")
+	execSQL(t, v, "INSERT INTO t VALUES (1, NULL, 10)")
+	execSQL(t, v, "INSERT INTO t VALUES (2, 'Bob', NULL)")
+
+	result := execSQL(t, v, "SELECT * FROM t")
+	if len(result.Rows) != 2 {
+		t.Fatalf("expected 2 rows, got %d", len(result.Rows))
+	}
+	// NULL is formatted as empty string
+	if result.Rows[0][1] != "" {
+		t.Errorf("expected NULL (empty), got %q", result.Rows[0][1])
+	}
+	if result.Rows[1][2] != "" {
+		t.Errorf("expected NULL (empty), got %q", result.Rows[1][2])
+	}
+}
+
+func TestIsNull(t *testing.T) {
+	v := newTestVM()
+	execSQL(t, v, "CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT, val INTEGER)")
+	execSQL(t, v, "INSERT INTO t VALUES (1, NULL, 10)")
+	execSQL(t, v, "INSERT INTO t VALUES (2, 'Bob', 20)")
+	execSQL(t, v, "INSERT INTO t VALUES (3, NULL, 30)")
+
+	result := execSQL(t, v, "SELECT id FROM t WHERE name IS NULL")
+	if len(result.Rows) != 2 {
+		t.Fatalf("expected 2 rows, got %d", len(result.Rows))
+	}
+	if result.Rows[0][0] != "1" || result.Rows[1][0] != "3" {
+		t.Errorf("unexpected rows: %v", result.Rows)
+	}
+}
+
+func TestIsNotNull(t *testing.T) {
+	v := newTestVM()
+	execSQL(t, v, "CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT, val INTEGER)")
+	execSQL(t, v, "INSERT INTO t VALUES (1, NULL, 10)")
+	execSQL(t, v, "INSERT INTO t VALUES (2, 'Bob', 20)")
+	execSQL(t, v, "INSERT INTO t VALUES (3, NULL, 30)")
+
+	result := execSQL(t, v, "SELECT id FROM t WHERE name IS NOT NULL")
+	if len(result.Rows) != 1 {
+		t.Fatalf("expected 1 row, got %d", len(result.Rows))
+	}
+	if result.Rows[0][0] != "2" {
+		t.Errorf("expected id=2, got %q", result.Rows[0][0])
+	}
+}
+
+func TestNullComparison(t *testing.T) {
+	v := newTestVM()
+	execSQL(t, v, "CREATE TABLE t (id INTEGER PRIMARY KEY, val INTEGER)")
+	execSQL(t, v, "INSERT INTO t VALUES (1, NULL)")
+	execSQL(t, v, "INSERT INTO t VALUES (2, 10)")
+
+	// NULL = NULL → false (SQL standard)
+	result := execSQL(t, v, "SELECT id FROM t WHERE val = val")
+	if len(result.Rows) != 1 {
+		t.Fatalf("expected 1 row (NULL=NULL is false), got %d", len(result.Rows))
+	}
+	if result.Rows[0][0] != "2" {
+		t.Errorf("expected id=2, got %q", result.Rows[0][0])
+	}
+
+	// NULL != 10 → false (SQL standard)
+	result = execSQL(t, v, "SELECT id FROM t WHERE val != 10")
+	if len(result.Rows) != 0 {
+		t.Fatalf("expected 0 rows (NULL!=10 is false), got %d", len(result.Rows))
+	}
+}
+
+func TestInsertColumnListNullDefault(t *testing.T) {
+	v := newTestVM()
+	execSQL(t, v, "CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT, val INTEGER)")
+	// Only provide id and name — val should default to NULL
+	execSQL(t, v, "INSERT INTO t (id, name) VALUES (1, 'Alice')")
+
+	result := execSQL(t, v, "SELECT * FROM t")
+	if len(result.Rows) != 1 {
+		t.Fatalf("expected 1 row, got %d", len(result.Rows))
+	}
+	if result.Rows[0][2] != "" {
+		t.Errorf("expected NULL (empty) for val, got %q", result.Rows[0][2])
+	}
+
+	// Verify IS NULL works on the default-NULL column
+	result = execSQL(t, v, "SELECT id FROM t WHERE val IS NULL")
+	if len(result.Rows) != 1 || result.Rows[0][0] != "1" {
+		t.Errorf("expected id=1 for IS NULL, got %v", result.Rows)
+	}
+}

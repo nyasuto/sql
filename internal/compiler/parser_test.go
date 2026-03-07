@@ -242,6 +242,77 @@ func TestParseLimitOffset(t *testing.T) {
 
 func intPtr(n int) *int { return &n }
 
+func TestParseNullAndIsNull(t *testing.T) {
+	tests := []struct {
+		input string
+		check func(t *testing.T, stmt Statement)
+	}{
+		{
+			"INSERT INTO t VALUES (1, NULL)",
+			func(t *testing.T, stmt Statement) {
+				ins := stmt.(*InsertStatement)
+				if _, ok := ins.Values[1].(*NullLiteral); !ok {
+					t.Errorf("expected NullLiteral, got %T", ins.Values[1])
+				}
+			},
+		},
+		{
+			"SELECT * FROM t WHERE name IS NULL",
+			func(t *testing.T, stmt Statement) {
+				sel := stmt.(*SelectStatement)
+				isNull, ok := sel.Where.(*IsNullExpr)
+				if !ok {
+					t.Fatalf("expected IsNullExpr, got %T", sel.Where)
+				}
+				ident := isNull.Expr.(*IdentExpr)
+				if ident.Name != "name" {
+					t.Errorf("expected column 'name', got %q", ident.Name)
+				}
+			},
+		},
+		{
+			"SELECT * FROM t WHERE name IS NOT NULL",
+			func(t *testing.T, stmt Statement) {
+				sel := stmt.(*SelectStatement)
+				isNotNull, ok := sel.Where.(*IsNotNullExpr)
+				if !ok {
+					t.Fatalf("expected IsNotNullExpr, got %T", sel.Where)
+				}
+				ident := isNotNull.Expr.(*IdentExpr)
+				if ident.Name != "name" {
+					t.Errorf("expected column 'name', got %q", ident.Name)
+				}
+			},
+		},
+		{
+			"SELECT * FROM t WHERE id = 1 AND name IS NULL",
+			func(t *testing.T, stmt Statement) {
+				sel := stmt.(*SelectStatement)
+				bin, ok := sel.Where.(*BinaryExpr)
+				if !ok {
+					t.Fatalf("expected BinaryExpr (AND), got %T", sel.Where)
+				}
+				if bin.Op != TokenAnd {
+					t.Errorf("expected AND, got %d", bin.Op)
+				}
+				if _, ok := bin.Right.(*IsNullExpr); !ok {
+					t.Errorf("expected IsNullExpr on right, got %T", bin.Right)
+				}
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		p := NewParser(tt.input)
+		stmt, err := p.Parse()
+		if err != nil {
+			t.Errorf("Parse(%q) error: %v", tt.input, err)
+			continue
+		}
+		tt.check(t, stmt)
+	}
+}
+
 func TestParseError(t *testing.T) {
 	tests := []string{
 		"INVALID QUERY",

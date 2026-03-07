@@ -53,6 +53,9 @@ const (
 	TokenTransaction // TRANSACTION
 	TokenLimit       // LIMIT
 	TokenOffset      // OFFSET
+	TokenNull        // NULL
+	TokenIs          // IS
+	TokenNot         // NOT
 )
 
 type Token struct {
@@ -88,6 +91,9 @@ var keywords = map[string]TokenType{
 	"TRANSACTION": TokenTransaction,
 	"LIMIT":       TokenLimit,
 	"OFFSET":      TokenOffset,
+	"NULL":        TokenNull,
+	"IS":          TokenIs,
+	"NOT":         TokenNot,
 }
 
 func LookupKeyword(ident string) TokenType {
