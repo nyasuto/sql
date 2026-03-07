@@ -52,7 +52,7 @@ Go言語を用いてゼロからSQLiteライクなデータベースエンジン
 
 ### Phase 4: CRUD完成・性能改善
 
-- [ ] **Task 9: DELETE 文の実装**
+- [x] **Task 9: DELETE 文の実装**
   - Lexer/Parser に `DELETE FROM table WHERE ...` の対応を追加する。
   - VM に `execDelete` を実装する。
   - B-Tree からのセル削除ロジック（Leaf Node内のセル除去とバイトシフト）を実装する。

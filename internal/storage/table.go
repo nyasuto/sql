@@ -521,3 +521,23 @@ func (t *Table) FindRowByKey(key uint32) (*Row, error) {
 
 	return nil, fmt.Errorf("key %d not found", key)
 }
+
+// DeleteRowByKey removes a row with the given key from the B-Tree.
+func (t *Table) DeleteRowByKey(key uint32) error {
+	leafPageNum := t.findLeaf(key)
+	page, err := t.Pager.GetPage(leafPageNum)
+	if err != nil {
+		return err
+	}
+
+	numCells := GetNumCells(page)
+	for i := uint32(0); i < numCells; i++ {
+		if LeafCellKey(page, i) == key {
+			DeleteLeafCell(page, i)
+			t.NumRows--
+			return nil
+		}
+	}
+
+	return fmt.Errorf("key %d not found", key)
+}

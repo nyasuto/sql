@@ -104,3 +104,13 @@
 - ベンチマーク結果: キー検索が約217倍遅い → 約6.6倍速いに劇的改善（775ns/op vs 5,138ns/op）
 - `docs/benchmark_report.md` を最新のベンチマーク結果で更新
 - `make quality` 全パス確認済み
+
+### Task 9: DELETE 文の実装
+- Lexer/Parser に `DELETE` キーワードと `DeleteStatement` AST ノードを追加: `token.go`, `ast.go`, `parser.go`
+- `parseDelete` メソッド実装: `DELETE FROM table [WHERE ...]` 構文の解析
+- B-Tree セル削除ロジックを `btree.go` に実装: `DeleteLeafCell` 関数（セル除去+バイトシフト）
+- `table.go` に `DeleteRowByKey` メソッド追加: B-Tree 走査による特定キーの行削除
+- VM に `execDelete` 実装: プライマリキー等値条件での最適化削除、フルスキャン+WHERE評価による条件付き削除、WHERE無しの全件削除に対応
+- VM テスト追加（3テスト）: `TestDeleteByPrimaryKey`, `TestDeleteByCondition`, `TestDeleteAll`
+- 本家SQLite比較テスト追加（4テスト）: `TestCompareDeleteByPrimaryKey`, `TestCompareDeleteByCondition`, `TestCompareDeleteAll`, `TestCompareDeleteAndReinsert`
+- `make quality` 全パス確認済み

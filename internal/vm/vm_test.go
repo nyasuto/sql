@@ -179,3 +179,59 @@ func TestMultipleInserts(t *testing.T) {
 func itoa(i int) string {
 	return fmt.Sprintf("%d", i)
 }
+
+func TestDeleteByPrimaryKey(t *testing.T) {
+	v := newTestVM()
+	execSQL(t, v, "CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT)")
+	execSQL(t, v, "INSERT INTO t VALUES (1, 'a')")
+	execSQL(t, v, "INSERT INTO t VALUES (2, 'b')")
+	execSQL(t, v, "INSERT INTO t VALUES (3, 'c')")
+
+	result := execSQL(t, v, "DELETE FROM t WHERE id = 2")
+	if result.Message != "1 row(s) deleted." {
+		t.Errorf("expected '1 row(s) deleted.', got %q", result.Message)
+	}
+
+	sel := execSQL(t, v, "SELECT * FROM t")
+	if len(sel.Rows) != 2 {
+		t.Fatalf("expected 2 rows after delete, got %d", len(sel.Rows))
+	}
+	if sel.Rows[0][0] != "1" || sel.Rows[1][0] != "3" {
+		t.Errorf("unexpected rows: %v", sel.Rows)
+	}
+}
+
+func TestDeleteByCondition(t *testing.T) {
+	v := newTestVM()
+	execSQL(t, v, "CREATE TABLE t (id INTEGER PRIMARY KEY, val INTEGER)")
+	for i := 1; i <= 5; i++ {
+		execSQL(t, v, fmt.Sprintf("INSERT INTO t VALUES (%d, %d)", i, i*10))
+	}
+
+	result := execSQL(t, v, "DELETE FROM t WHERE val > 30")
+	if result.Message != "2 row(s) deleted." {
+		t.Errorf("expected '2 row(s) deleted.', got %q", result.Message)
+	}
+
+	sel := execSQL(t, v, "SELECT * FROM t")
+	if len(sel.Rows) != 3 {
+		t.Fatalf("expected 3 rows, got %d", len(sel.Rows))
+	}
+}
+
+func TestDeleteAll(t *testing.T) {
+	v := newTestVM()
+	execSQL(t, v, "CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT)")
+	execSQL(t, v, "INSERT INTO t VALUES (1, 'a')")
+	execSQL(t, v, "INSERT INTO t VALUES (2, 'b')")
+
+	result := execSQL(t, v, "DELETE FROM t")
+	if result.Message != "2 row(s) deleted." {
+		t.Errorf("expected '2 row(s) deleted.', got %q", result.Message)
+	}
+
+	sel := execSQL(t, v, "SELECT * FROM t")
+	if len(sel.Rows) != 0 {
+		t.Fatalf("expected 0 rows after delete all, got %d", len(sel.Rows))
+	}
+}

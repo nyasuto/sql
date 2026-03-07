@@ -36,6 +36,8 @@ func (p *Parser) Parse() (Statement, error) {
 		return p.parseInsert()
 	case TokenCreate:
 		return p.parseCreateTable()
+	case TokenDelete:
+		return p.parseDelete()
 	default:
 		return nil, fmt.Errorf("unexpected token: %q", p.current.Literal)
 	}
@@ -345,4 +347,35 @@ func (p *Parser) parsePrimaryExpression() (Expression, error) {
 	default:
 		return nil, fmt.Errorf("unexpected token in expression: %q", p.current.Literal)
 	}
+}
+
+func (p *Parser) parseDelete() (*DeleteStatement, error) {
+	p.nextToken() // skip DELETE
+
+	if err := p.expect(TokenFrom); err != nil {
+		return nil, fmt.Errorf("expected FROM: %w", err)
+	}
+
+	stmt := &DeleteStatement{}
+
+	if p.current.Type != TokenIdent {
+		return nil, fmt.Errorf("expected table name, got %q", p.current.Literal)
+	}
+	stmt.TableName = p.current.Literal
+	p.nextToken()
+
+	if p.current.Type == TokenWhere {
+		p.nextToken()
+		where, err := p.parseExpression()
+		if err != nil {
+			return nil, err
+		}
+		stmt.Where = where
+	}
+
+	if p.current.Type == TokenSemicolon {
+		p.nextToken()
+	}
+
+	return stmt, nil
 }

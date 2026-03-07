@@ -250,6 +250,29 @@ func FindChildForKey(page []byte, key uint32) uint32 {
 	return GetInternalRightChild(page)
 }
 
+// DeleteLeafCell removes the cell at the given index from a leaf node by shifting
+// subsequent cells left and decrementing the cell count.
+func DeleteLeafCell(page []byte, cellIndex uint32) {
+	numCells := GetNumCells(page)
+	if cellIndex >= numCells {
+		return
+	}
+
+	cellStart := leafCellOffset(page, cellIndex)
+	cellSize := LeafCellTotalSize(page, cellIndex)
+	endOffset := leafUsedBytes(page)
+
+	// Shift everything after the deleted cell left
+	copy(page[cellStart:], page[cellStart+cellSize:endOffset])
+
+	// Zero out the freed space at the end
+	for i := endOffset - cellSize; i < endOffset; i++ {
+		page[i] = 0
+	}
+
+	SetNumCells(page, numCells-1)
+}
+
 // GetMaxKey returns the maximum key stored in a node.
 func GetMaxKey(page []byte) uint32 {
 	numCells := GetNumCells(page)

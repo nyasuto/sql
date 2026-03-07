@@ -41,6 +41,8 @@ func (vm *VM) Execute(stmt compiler.Statement) (*Result, error) {
 		return vm.execInsert(s)
 	case *compiler.SelectStatement:
 		return vm.execSelect(s)
+	case *compiler.DeleteStatement:
+		return vm.execDelete(s)
 	default:
 		return nil, fmt.Errorf("unsupported statement type: %T", stmt)
 	}
@@ -392,6 +394,59 @@ func compareValues(a, b storage.Value) (int, error) {
 		return 1, nil
 	}
 	return 0, nil
+}
+
+func (vm *VM) execDelete(stmt *compiler.DeleteStatement) (*Result, error) {
+	name := strings.ToLower(stmt.TableName)
+	table, exists := vm.tables[name]
+	if !exists {
+		return nil, fmt.Errorf("table %q does not exist", stmt.TableName)
+	}
+
+	schema := table.Schema
+
+	// Collect keys to delete
+	var keysToDelete []uint32
+
+	// Try primary key point deletion optimization
+	if stmt.Where != nil {
+		if key, ok := extractPrimaryKeyEquals(schema, stmt.Where); ok {
+			keysToDelete = append(keysToDelete, key)
+		}
+	}
+
+	if len(keysToDelete) == 0 {
+		// Full scan to find matching rows
+		allRows, err := table.ScanRows()
+		if err != nil {
+			return nil, fmt.Errorf("scan: %w", err)
+		}
+
+		for _, row := range allRows {
+			if stmt.Where != nil {
+				match, err := evalWhere(schema, row, stmt.Where)
+				if err != nil {
+					return nil, err
+				}
+				if !match {
+					continue
+				}
+			}
+			// Extract the key from the row
+			key := uint32(row.Values[schema.PrimaryKey].IntVal)
+			keysToDelete = append(keysToDelete, key)
+		}
+	}
+
+	// Delete collected keys
+	deleted := 0
+	for _, key := range keysToDelete {
+		if err := table.DeleteRowByKey(key); err == nil {
+			deleted++
+		}
+	}
+
+	return &Result{Message: fmt.Sprintf("%d row(s) deleted.", deleted)}, nil
 }
 
 func formatValue(v storage.Value) string {

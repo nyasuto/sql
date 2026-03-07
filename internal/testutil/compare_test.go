@@ -355,6 +355,74 @@ func TestCompareLargeDatasetInternalSplit(t *testing.T) {
 	}
 }
 
+func TestCompareDeleteByPrimaryKey(t *testing.T) {
+	v, db := newTestEnv(t)
+
+	execBoth(t, v, db, "CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT, age INTEGER)")
+	execBoth(t, v, db, "INSERT INTO users (id, name, age) VALUES (1, 'Alice', 30)")
+	execBoth(t, v, db, "INSERT INTO users (id, name, age) VALUES (2, 'Bob', 25)")
+	execBoth(t, v, db, "INSERT INTO users (id, name, age) VALUES (3, 'Charlie', 35)")
+	execBoth(t, v, db, "INSERT INTO users (id, name, age) VALUES (4, 'Dave', 28)")
+	execBoth(t, v, db, "INSERT INTO users (id, name, age) VALUES (5, 'Eve', 22)")
+
+	// Delete by primary key
+	execBoth(t, v, db, "DELETE FROM users WHERE id = 3")
+	selectAndCompare(t, v, db, "SELECT * FROM users")
+
+	// Delete another row
+	execBoth(t, v, db, "DELETE FROM users WHERE id = 1")
+	selectAndCompare(t, v, db, "SELECT * FROM users")
+
+	// Verify remaining rows
+	selectAndCompare(t, v, db, "SELECT id, name FROM users")
+}
+
+func TestCompareDeleteByCondition(t *testing.T) {
+	v, db := newTestEnv(t)
+
+	execBoth(t, v, db, "CREATE TABLE products (id INTEGER PRIMARY KEY, name TEXT, price INTEGER)")
+	for i := 1; i <= 10; i++ {
+		stmt := fmt.Sprintf("INSERT INTO products (id, name, price) VALUES (%d, 'product%d', %d)", i, i, i*100)
+		execBoth(t, v, db, stmt)
+	}
+
+	// Delete rows with price > 700
+	execBoth(t, v, db, "DELETE FROM products WHERE price > 700")
+	selectAndCompare(t, v, db, "SELECT * FROM products")
+
+	// Delete rows with specific name
+	execBoth(t, v, db, "DELETE FROM products WHERE name = 'product3'")
+	selectAndCompare(t, v, db, "SELECT * FROM products")
+}
+
+func TestCompareDeleteAll(t *testing.T) {
+	v, db := newTestEnv(t)
+
+	execBoth(t, v, db, "CREATE TABLE items (id INTEGER PRIMARY KEY, value INTEGER)")
+	for i := 1; i <= 5; i++ {
+		stmt := fmt.Sprintf("INSERT INTO items (id, value) VALUES (%d, %d)", i, i*10)
+		execBoth(t, v, db, stmt)
+	}
+
+	// Delete all rows (no WHERE clause)
+	execBoth(t, v, db, "DELETE FROM items")
+	selectAndCompare(t, v, db, "SELECT * FROM items")
+}
+
+func TestCompareDeleteAndReinsert(t *testing.T) {
+	v, db := newTestEnv(t)
+
+	execBoth(t, v, db, "CREATE TABLE data (id INTEGER PRIMARY KEY, label TEXT)")
+	execBoth(t, v, db, "INSERT INTO data (id, label) VALUES (1, 'first')")
+	execBoth(t, v, db, "INSERT INTO data (id, label) VALUES (2, 'second')")
+	execBoth(t, v, db, "INSERT INTO data (id, label) VALUES (3, 'third')")
+
+	// Delete and re-insert
+	execBoth(t, v, db, "DELETE FROM data WHERE id = 2")
+	execBoth(t, v, db, "INSERT INTO data (id, label) VALUES (2, 'new_second')")
+	selectAndCompare(t, v, db, "SELECT * FROM data")
+}
+
 func rowsToStrings(rows [][]string) [][]string {
 	result := make([][]string, len(rows))
 	copy(result, rows)

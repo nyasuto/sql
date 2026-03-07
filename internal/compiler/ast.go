@@ -38,6 +38,14 @@ type SelectStatement struct {
 
 func (*SelectStatement) statementNode() {}
 
+// DeleteStatement represents DELETE FROM ... WHERE ...
+type DeleteStatement struct {
+	TableName string
+	Where     Expression
+}
+
+func (*DeleteStatement) statementNode() {}
+
 // Expression represents a value expression.
 type Expression interface {
 	exprNode()
