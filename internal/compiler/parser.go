@@ -75,12 +75,52 @@ func (p *Parser) parseSelect() (*SelectStatement, error) {
 		stmt.Where = where
 	}
 
+	// optional ORDER BY
+	if p.current.Type == TokenOrder {
+		p.nextToken()
+		if err := p.expect(TokenBy); err != nil {
+			return nil, fmt.Errorf("expected BY after ORDER: %w", err)
+		}
+		orderBy, err := p.parseOrderByList()
+		if err != nil {
+			return nil, err
+		}
+		stmt.OrderBy = orderBy
+	}
+
 	// optional semicolon
 	if p.current.Type == TokenSemicolon {
 		p.nextToken()
 	}
 
 	return stmt, nil
+}
+
+func (p *Parser) parseOrderByList() ([]OrderByClause, error) {
+	var clauses []OrderByClause
+	for {
+		if p.current.Type != TokenIdent {
+			return nil, fmt.Errorf("expected column name in ORDER BY, got %q", p.current.Literal)
+		}
+		clause := OrderByClause{Column: p.current.Literal}
+		p.nextToken()
+
+		switch p.current.Type {
+		case TokenAsc:
+			p.nextToken()
+		case TokenDesc:
+			clause.Desc = true
+			p.nextToken()
+		}
+
+		clauses = append(clauses, clause)
+
+		if p.current.Type != TokenComma {
+			break
+		}
+		p.nextToken()
+	}
+	return clauses, nil
 }
 
 func (p *Parser) parseSelectColumns() ([]Expression, error) {

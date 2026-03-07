@@ -262,6 +262,102 @@ func itoa(i int) string {
 	return fmt.Sprintf("%d", i)
 }
 
+func TestOrderByAsc(t *testing.T) {
+	v := newTestVM()
+	execSQL(t, v, "CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT, age INTEGER)")
+	execSQL(t, v, "INSERT INTO t VALUES (3, 'Charlie', 35)")
+	execSQL(t, v, "INSERT INTO t VALUES (1, 'Alice', 30)")
+	execSQL(t, v, "INSERT INTO t VALUES (2, 'Bob', 25)")
+
+	result := execSQL(t, v, "SELECT * FROM t ORDER BY age")
+	if len(result.Rows) != 3 {
+		t.Fatalf("expected 3 rows, got %d", len(result.Rows))
+	}
+	if result.Rows[0][1] != "Bob" || result.Rows[1][1] != "Alice" || result.Rows[2][1] != "Charlie" {
+		t.Errorf("unexpected order: %v", result.Rows)
+	}
+}
+
+func TestOrderByDesc(t *testing.T) {
+	v := newTestVM()
+	execSQL(t, v, "CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT, age INTEGER)")
+	execSQL(t, v, "INSERT INTO t VALUES (1, 'Alice', 30)")
+	execSQL(t, v, "INSERT INTO t VALUES (2, 'Bob', 25)")
+	execSQL(t, v, "INSERT INTO t VALUES (3, 'Charlie', 35)")
+
+	result := execSQL(t, v, "SELECT * FROM t ORDER BY age DESC")
+	if len(result.Rows) != 3 {
+		t.Fatalf("expected 3 rows, got %d", len(result.Rows))
+	}
+	if result.Rows[0][1] != "Charlie" || result.Rows[1][1] != "Alice" || result.Rows[2][1] != "Bob" {
+		t.Errorf("unexpected order: %v", result.Rows)
+	}
+}
+
+func TestOrderByMultipleColumns(t *testing.T) {
+	v := newTestVM()
+	execSQL(t, v, "CREATE TABLE t (id INTEGER PRIMARY KEY, group_id INTEGER, name TEXT)")
+	execSQL(t, v, "INSERT INTO t VALUES (1, 2, 'B')")
+	execSQL(t, v, "INSERT INTO t VALUES (2, 1, 'A')")
+	execSQL(t, v, "INSERT INTO t VALUES (3, 2, 'A')")
+	execSQL(t, v, "INSERT INTO t VALUES (4, 1, 'B')")
+
+	result := execSQL(t, v, "SELECT * FROM t ORDER BY group_id, name")
+	if len(result.Rows) != 4 {
+		t.Fatalf("expected 4 rows, got %d", len(result.Rows))
+	}
+	// group_id=1, name=A (id=2), group_id=1, name=B (id=4), group_id=2, name=A (id=3), group_id=2, name=B (id=1)
+	expected := []string{"2", "4", "3", "1"}
+	for i, exp := range expected {
+		if result.Rows[i][0] != exp {
+			t.Errorf("row %d: expected id=%s, got id=%s", i, exp, result.Rows[i][0])
+		}
+	}
+}
+
+func TestOrderByWithWhere(t *testing.T) {
+	v := newTestVM()
+	execSQL(t, v, "CREATE TABLE t (id INTEGER PRIMARY KEY, val INTEGER)")
+	for i := 1; i <= 5; i++ {
+		execSQL(t, v, fmt.Sprintf("INSERT INTO t VALUES (%d, %d)", i, i*10))
+	}
+
+	result := execSQL(t, v, "SELECT * FROM t WHERE val >= 30 ORDER BY val DESC")
+	if len(result.Rows) != 3 {
+		t.Fatalf("expected 3 rows, got %d", len(result.Rows))
+	}
+	if result.Rows[0][1] != "50" || result.Rows[1][1] != "40" || result.Rows[2][1] != "30" {
+		t.Errorf("unexpected order: %v", result.Rows)
+	}
+}
+
+func TestOrderByPrimaryKeyAsc(t *testing.T) {
+	v := newTestVM()
+	execSQL(t, v, "CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT)")
+	execSQL(t, v, "INSERT INTO t VALUES (3, 'c')")
+	execSQL(t, v, "INSERT INTO t VALUES (1, 'a')")
+	execSQL(t, v, "INSERT INTO t VALUES (2, 'b')")
+
+	// B-Tree already guarantees PK order, ORDER BY id ASC should work
+	result := execSQL(t, v, "SELECT * FROM t ORDER BY id")
+	if result.Rows[0][0] != "1" || result.Rows[1][0] != "2" || result.Rows[2][0] != "3" {
+		t.Errorf("unexpected order: %v", result.Rows)
+	}
+}
+
+func TestOrderByString(t *testing.T) {
+	v := newTestVM()
+	execSQL(t, v, "CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT)")
+	execSQL(t, v, "INSERT INTO t VALUES (1, 'Charlie')")
+	execSQL(t, v, "INSERT INTO t VALUES (2, 'Alice')")
+	execSQL(t, v, "INSERT INTO t VALUES (3, 'Bob')")
+
+	result := execSQL(t, v, "SELECT * FROM t ORDER BY name")
+	if result.Rows[0][1] != "Alice" || result.Rows[1][1] != "Bob" || result.Rows[2][1] != "Charlie" {
+		t.Errorf("unexpected order: %v", result.Rows)
+	}
+}
+
 func TestDeleteByPrimaryKey(t *testing.T) {
 	v := newTestVM()
 	execSQL(t, v, "CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT)")

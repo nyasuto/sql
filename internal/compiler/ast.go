@@ -29,11 +29,18 @@ type InsertStatement struct {
 
 func (*InsertStatement) statementNode() {}
 
-// SelectStatement represents SELECT ... FROM ... WHERE ...
+// OrderByClause represents a single ORDER BY column with direction.
+type OrderByClause struct {
+	Column string
+	Desc   bool
+}
+
+// SelectStatement represents SELECT ... FROM ... WHERE ... ORDER BY ...
 type SelectStatement struct {
 	Columns   []Expression
 	TableName string
 	Where     Expression
+	OrderBy   []OrderByClause
 }
 
 func (*SelectStatement) statementNode() {}

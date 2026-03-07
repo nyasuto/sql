@@ -146,3 +146,17 @@
   - フルスキャン: 1.66ms → 1.52ms（約8.5%改善）
 - `docs/benchmark_report.md` を最新のベンチマーク結果で更新
 - `make quality` 全パス確認済み
+
+### Task 12: ORDER BY の実装
+- Lexer/Parser に `ORDER`, `BY`, `ASC`, `DESC` キーワードを追加: `token.go`
+- AST に `OrderByClause` 構造体を追加: カラム名とソート方向（ASC/DESC）を保持
+- `SelectStatement` に `OrderBy []OrderByClause` フィールドを追加
+- `parseOrderByList` メソッド実装: `ORDER BY col [ASC|DESC] [, col2 [ASC|DESC] ...]` 構文の解析
+- VM に `sortRows` 関数を実装: `sort.SliceStable` によるインメモリソート
+  - 複数カラムによるソート対応（第1ソートキー → 第2ソートキー → ...）
+  - ASC（デフォルト）/ DESC 両方向対応
+  - INTEGER は数値比較、TEXT は文字列比較
+- `execSelect` を改修: WHERE フィルタ後にソート処理を挿入
+- VM テスト追加（6テスト）: `TestOrderByAsc`, `TestOrderByDesc`, `TestOrderByMultipleColumns`, `TestOrderByWithWhere`, `TestOrderByPrimaryKeyAsc`, `TestOrderByString`
+- 本家SQLite比較テスト追加（4テスト）: `TestCompareOrderByAsc`, `TestCompareOrderByDesc`, `TestCompareOrderByWithWhere`, `TestCompareOrderByMultipleColumns`
+- `make quality` 全パス確認済み

@@ -2,6 +2,7 @@ package vm
 
 import (
 	"fmt"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -169,8 +170,8 @@ func (vm *VM) execSelect(stmt *compiler.SelectStatement) (*Result, error) {
 		return nil, fmt.Errorf("scan: %w", err)
 	}
 
-	// Filter and project
-	result := &Result{Columns: outputCols}
+	// Filter and collect matched rows
+	var matchedRows []*storage.Row
 	for _, row := range allRows {
 		if stmt.Where != nil {
 			match, err := evalWhere(schema, row, stmt.Where)
@@ -181,7 +182,19 @@ func (vm *VM) execSelect(stmt *compiler.SelectStatement) (*Result, error) {
 				continue
 			}
 		}
+		matchedRows = append(matchedRows, row)
+	}
 
+	// Sort if ORDER BY is specified
+	if len(stmt.OrderBy) > 0 {
+		if err := sortRows(schema, matchedRows, stmt.OrderBy); err != nil {
+			return nil, err
+		}
+	}
+
+	// Project
+	result := &Result{Columns: outputCols}
+	for _, row := range matchedRows {
 		outRow := make([]string, len(colIndices))
 		for i, idx := range colIndices {
 			outRow[i] = formatValue(row.Values[idx])
@@ -190,6 +203,37 @@ func (vm *VM) execSelect(stmt *compiler.SelectStatement) (*Result, error) {
 	}
 
 	return result, nil
+}
+
+func sortRows(schema *storage.Schema, rows []*storage.Row, orderBy []compiler.OrderByClause) error {
+	// Resolve column indices
+	type orderCol struct {
+		idx  int
+		desc bool
+	}
+	cols := make([]orderCol, len(orderBy))
+	for i, ob := range orderBy {
+		idx := findColumn(schema, ob.Column)
+		if idx < 0 {
+			return fmt.Errorf("unknown column %q in ORDER BY", ob.Column)
+		}
+		cols[i] = orderCol{idx: idx, desc: ob.Desc}
+	}
+
+	sort.SliceStable(rows, func(i, j int) bool {
+		for _, c := range cols {
+			cmp, _ := compareValues(rows[i].Values[c.idx], rows[j].Values[c.idx])
+			if cmp == 0 {
+				continue
+			}
+			if c.desc {
+				return cmp > 0
+			}
+			return cmp < 0
+		}
+		return false
+	})
+	return nil
 }
 
 // extractPrimaryKeyEquals checks if the WHERE clause is a simple equality

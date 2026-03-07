@@ -480,3 +480,54 @@ func rowsToStrings(rows [][]string) [][]string {
 	copy(result, rows)
 	return result
 }
+
+func TestCompareOrderByAsc(t *testing.T) {
+	v, db := newTestEnv(t)
+
+	execBoth(t, v, db, "CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT, age INTEGER)")
+	execBoth(t, v, db, "INSERT INTO users (id, name, age) VALUES (3, 'Charlie', 35)")
+	execBoth(t, v, db, "INSERT INTO users (id, name, age) VALUES (1, 'Alice', 30)")
+	execBoth(t, v, db, "INSERT INTO users (id, name, age) VALUES (2, 'Bob', 25)")
+
+	selectAndCompare(t, v, db, "SELECT * FROM users ORDER BY age")
+	selectAndCompare(t, v, db, "SELECT * FROM users ORDER BY age ASC")
+	selectAndCompare(t, v, db, "SELECT * FROM users ORDER BY name")
+}
+
+func TestCompareOrderByDesc(t *testing.T) {
+	v, db := newTestEnv(t)
+
+	execBoth(t, v, db, "CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT, age INTEGER)")
+	execBoth(t, v, db, "INSERT INTO users (id, name, age) VALUES (1, 'Alice', 30)")
+	execBoth(t, v, db, "INSERT INTO users (id, name, age) VALUES (2, 'Bob', 25)")
+	execBoth(t, v, db, "INSERT INTO users (id, name, age) VALUES (3, 'Charlie', 35)")
+
+	selectAndCompare(t, v, db, "SELECT * FROM users ORDER BY age DESC")
+	selectAndCompare(t, v, db, "SELECT * FROM users ORDER BY id DESC")
+}
+
+func TestCompareOrderByWithWhere(t *testing.T) {
+	v, db := newTestEnv(t)
+
+	execBoth(t, v, db, "CREATE TABLE scores (id INTEGER PRIMARY KEY, name TEXT, score INTEGER)")
+	for i := 1; i <= 10; i++ {
+		stmt := fmt.Sprintf("INSERT INTO scores (id, name, score) VALUES (%d, 'student%d', %d)", i, i, i*10)
+		execBoth(t, v, db, stmt)
+	}
+
+	selectAndCompare(t, v, db, "SELECT * FROM scores WHERE score >= 50 ORDER BY score DESC")
+	selectAndCompare(t, v, db, "SELECT name, score FROM scores WHERE score < 60 ORDER BY score")
+}
+
+func TestCompareOrderByMultipleColumns(t *testing.T) {
+	v, db := newTestEnv(t)
+
+	execBoth(t, v, db, "CREATE TABLE items (id INTEGER PRIMARY KEY, category INTEGER, name TEXT)")
+	execBoth(t, v, db, "INSERT INTO items (id, category, name) VALUES (1, 2, 'B')")
+	execBoth(t, v, db, "INSERT INTO items (id, category, name) VALUES (2, 1, 'A')")
+	execBoth(t, v, db, "INSERT INTO items (id, category, name) VALUES (3, 2, 'A')")
+	execBoth(t, v, db, "INSERT INTO items (id, category, name) VALUES (4, 1, 'B')")
+
+	selectAndCompare(t, v, db, "SELECT * FROM items ORDER BY category, name")
+	selectAndCompare(t, v, db, "SELECT * FROM items ORDER BY category DESC, name")
+}

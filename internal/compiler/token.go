@@ -43,6 +43,10 @@ const (
 	TokenSet
 	TokenPrimaryKey // PRIMARY (used with KEY)
 	TokenKey        // KEY
+	TokenOrder      // ORDER
+	TokenBy         // BY
+	TokenAsc        // ASC
+	TokenDesc       // DESC
 )
 
 type Token struct {
@@ -68,6 +72,10 @@ var keywords = map[string]TokenType{
 	"SET":     TokenSet,
 	"PRIMARY": TokenPrimaryKey,
 	"KEY":     TokenKey,
+	"ORDER":   TokenOrder,
+	"BY":      TokenBy,
+	"ASC":     TokenAsc,
+	"DESC":    TokenDesc,
 }
 
 func LookupKeyword(ident string) TokenType {
