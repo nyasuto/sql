@@ -39,7 +39,7 @@ Go言語を用いてゼロからSQLiteライクなデータベースエンジン
 
 ### Phase 3: B-Tree完成・クエリ最適化
 
-- [ ] **Task 7: Internal Node 分割の実装**
+- [x] **Task 7: Internal Node 分割の実装**
   - Internal Node の再帰的分割ロジックを追加し、約4万件のINSERT上限を撤廃する。
   - 分割時の子ノードの親ポインタ更新を正しく行う。
   - 10万件INSERT のベンチマーク有効化と再計測。

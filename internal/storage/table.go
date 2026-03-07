@@ -245,8 +245,13 @@ func (t *Table) splitAndInsert(oldPageNum uint32, key uint32, rowData []byte) er
 	// Split point: left gets roughly half
 	splitPoint := uint32(len(sorted)) / 2
 
+	// Save pointers before re-initializing the old page
+	oldParent := GetParentPage(oldPage)
+	oldNextLeaf := GetLeafNextLeaf(oldPage)
+
 	// Re-initialize old page as leaf
 	InitLeafNode(oldPage)
+	SetParentPage(oldPage, oldParent)
 	for i := uint32(0); i < splitPoint; i++ {
 		InsertLeafCell(oldPage, sorted[i].key, sorted[i].rowData)
 	}
@@ -257,7 +262,7 @@ func (t *Table) splitAndInsert(oldPageNum uint32, key uint32, rowData []byte) er
 	}
 
 	// Maintain next-leaf pointers
-	SetLeafNextLeaf(newPage, GetLeafNextLeaf(oldPage))
+	SetLeafNextLeaf(newPage, oldNextLeaf)
 	SetLeafNextLeaf(oldPage, newPageNum)
 
 	// The max key of the left (old) node becomes the separator key
@@ -314,6 +319,7 @@ func (t *Table) createNewRoot(leftPageNum, rightPageNum uint32, separatorKey uin
 }
 
 // insertIntoParent inserts a new child pointer into the parent internal node.
+// If the parent is full, it splits the internal node and recurses upward.
 func (t *Table) insertIntoParent(leftPageNum, rightPageNum uint32, separatorKey uint32) error {
 	leftPage, err := t.Pager.GetPage(leftPageNum)
 	if err != nil {
@@ -333,41 +339,90 @@ func (t *Table) insertIntoParent(leftPageNum, rightPageNum uint32, separatorKey 
 	}
 	SetParentPage(rightPage, parentPageNum)
 
-	// Find the old right child of the parent that was leftPageNum
-	// and update accordingly
-	numCells := GetNumCells(parentPage)
+	// Build the complete list of (child, key) entries for the parent after insertion
+	type icell struct {
+		child uint32
+		key   uint32
+	}
 
-	// If leftPageNum was the right child, the new separator goes in as a cell,
-	// and rightPageNum becomes the new right child.
+	numCells := GetNumCells(parentPage)
+	entries := make([]icell, 0, numCells+2)
+	var finalRightChild uint32
+
 	if GetInternalRightChild(parentPage) == leftPageNum {
-		if err := InsertInternalCell(parentPage, leftPageNum, separatorKey); err != nil {
-			// Parent is full - need to split internal node (simplified: error for now)
-			return fmt.Errorf("internal node split not yet implemented")
+		// Left was the right child: add existing cells, then (left, separator)
+		for i := uint32(0); i < numCells; i++ {
+			entries = append(entries, icell{InternalCellChild(parentPage, i), InternalCellKey(parentPage, i)})
 		}
-		SetInternalRightChild(parentPage, rightPageNum)
+		entries = append(entries, icell{leftPageNum, separatorKey})
+		finalRightChild = rightPageNum
+	} else {
+		// Left was a cell child: replace cell[i] with two entries
+		for i := uint32(0); i < numCells; i++ {
+			child := InternalCellChild(parentPage, i)
+			key := InternalCellKey(parentPage, i)
+			if child == leftPageNum {
+				entries = append(entries, icell{leftPageNum, separatorKey})
+				entries = append(entries, icell{rightPageNum, key})
+			} else {
+				entries = append(entries, icell{child, key})
+			}
+		}
+		finalRightChild = GetInternalRightChild(parentPage)
+	}
+
+	if len(entries) <= MaxInternalCells {
+		// Fits in the parent node - rebuild it
+		oldParent := GetParentPage(parentPage)
+		InitInternalNode(parentPage)
+		SetParentPage(parentPage, oldParent)
+		for _, e := range entries {
+			_ = InsertInternalCell(parentPage, e.child, e.key)
+		}
+		SetInternalRightChild(parentPage, finalRightChild)
 		return nil
 	}
 
-	// Otherwise, find the cell pointing to leftPageNum and update
-	for i := uint32(0); i < numCells; i++ {
-		if InternalCellChild(parentPage, i) == leftPageNum {
-			// Insert new cell for the right child after this position
-			oldKey := InternalCellKey(parentPage, i)
-			// Update this cell's key to the separator
-			SetInternalCell(parentPage, i, leftPageNum, separatorKey)
-			_ = oldKey
-			if err := InsertInternalCell(parentPage, rightPageNum, oldKey); err != nil {
-				return fmt.Errorf("internal node split not yet implemented")
-			}
-			// Actually, the logic is: left keeps its position with new separator key,
-			// and we insert right child with the old key that was the boundary.
-			// Let me fix: the cell for left gets separatorKey, and we insert
-			// (rightPageNum, oldKey) which then gets sorted into place.
-			return nil
-		}
+	// Parent is full - split the internal node
+	splitIdx := len(entries) / 2
+	medianKey := entries[splitIdx].key
+	medianChild := entries[splitIdx].child
+
+	newPageNum := t.Pager.NumPages()
+	newPage, err := t.Pager.GetPage(newPageNum)
+	if err != nil {
+		return err
 	}
 
-	return fmt.Errorf("could not find child %d in parent %d", leftPageNum, parentPageNum)
+	// Left half stays in old page
+	oldParent := GetParentPage(parentPage)
+	InitInternalNode(parentPage)
+	SetParentPage(parentPage, oldParent)
+	for i := 0; i < splitIdx; i++ {
+		_ = InsertInternalCell(parentPage, entries[i].child, entries[i].key)
+	}
+	SetInternalRightChild(parentPage, medianChild)
+
+	// Right half goes to new page
+	InitInternalNode(newPage)
+	for i := splitIdx + 1; i < len(entries); i++ {
+		_ = InsertInternalCell(newPage, entries[i].child, entries[i].key)
+	}
+	SetInternalRightChild(newPage, finalRightChild)
+
+	// Update children's parent pointers for both nodes
+	if err := t.updateChildrenParent(parentPageNum); err != nil {
+		return err
+	}
+	if err := t.updateChildrenParent(newPageNum); err != nil {
+		return err
+	}
+
+	// Propagate median key upward
+	if parentPageNum == t.RootPage {
+		return t.createNewRoot(parentPageNum, newPageNum, medianKey)
+	}
+	return t.insertIntoParent(parentPageNum, newPageNum, medianKey)
 }
 
 // updateChildrenParent updates the parent pointer for all children of an internal node.

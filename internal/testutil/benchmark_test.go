@@ -90,16 +90,7 @@ func BenchmarkOurs_Insert100000(b *testing.B) {
 	for n := 0; n < b.N; n++ {
 		v := setupOurEngine(b)
 		for i := 1; i <= 100000; i++ {
-			p := compiler.NewParser(fmt.Sprintf("INSERT INTO bench (id, name, value) VALUES (%d, 'user%d', %d)", i, i, i*10))
-			stmt, err := p.Parse()
-			if err != nil {
-				b.Fatal(err)
-			}
-			_, err = v.Execute(stmt)
-			if err != nil {
-				b.Skipf("our engine hit limit at %d rows: %v", i, err)
-				return
-			}
+			execOurStmt(b, v, fmt.Sprintf("INSERT INTO bench (id, name, value) VALUES (%d, 'user%d', %d)", i, i, i*10))
 		}
 	}
 }

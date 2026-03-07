@@ -330,6 +330,31 @@ func TestCompareComplexWhere(t *testing.T) {
 	}
 }
 
+func TestCompareLargeDatasetInternalSplit(t *testing.T) {
+	v, db := newTestEnv(t)
+
+	execBoth(t, v, db, "CREATE TABLE bigdata (id INTEGER PRIMARY KEY, name TEXT, value INTEGER)")
+
+	for i := 1; i <= 5000; i++ {
+		stmt := fmt.Sprintf("INSERT INTO bigdata (id, name, value) VALUES (%d, 'item%d', %d)", i, i, i*7)
+		execBoth(t, v, db, stmt)
+	}
+
+	// Full scan comparison
+	selectAndCompare(t, v, db, "SELECT * FROM bigdata")
+
+	// Filtered queries
+	selectAndCompare(t, v, db, "SELECT * FROM bigdata WHERE value > 30000")
+	selectAndCompare(t, v, db, "SELECT id, name FROM bigdata WHERE value >= 10000 AND value <= 15000")
+
+	// Verify row count
+	oursResult := execOurs(t, v, "SELECT * FROM bigdata")
+	sqliteRows := execSQLiteQuery(t, db, "SELECT * FROM bigdata")
+	if len(oursResult.Rows) != 5000 || len(sqliteRows) != 5000 {
+		t.Errorf("expected 5000 rows each, got ours=%d sqlite=%d", len(oursResult.Rows), len(sqliteRows))
+	}
+}
+
 func rowsToStrings(rows [][]string) [][]string {
 	result := make([][]string, len(rows))
 	copy(result, rows)

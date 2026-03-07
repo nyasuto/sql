@@ -252,6 +252,79 @@ func TestBTreeDuplicateKey(t *testing.T) {
 	}
 }
 
+func TestBTreeInternalNodeSplit(t *testing.T) {
+	pager := NewMemoryPager()
+	schema := &Schema{
+		TableName:  "large",
+		PrimaryKey: 0,
+		Columns: []ColumnSchema{
+			{Name: "id", Type: ColumnTypeInt},
+			{Name: "data", Type: ColumnTypeText},
+		},
+	}
+
+	table, err := InitTable(schema, pager, 0)
+	if err != nil {
+		t.Fatalf("InitTable: %v", err)
+	}
+
+	// Insert 100,000 rows to trigger internal node splits
+	numRows := 100000
+	for i := 1; i <= numRows; i++ {
+		row := &Row{
+			Values: []Value{
+				{Type: ColumnTypeInt, IntVal: int32(i)},
+				{Type: ColumnTypeText, StrVal: fmt.Sprintf("row-%06d", i)},
+			},
+		}
+		if err := table.InsertRow(row); err != nil {
+			t.Fatalf("InsertRow %d: %v", i, err)
+		}
+	}
+
+	if table.NumRows != uint32(numRows) {
+		t.Fatalf("expected %d rows, got %d", numRows, table.NumRows)
+	}
+
+	// Verify root is internal
+	rootPage, err := pager.GetPage(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if GetNodeType(rootPage) != NodeInternal {
+		t.Fatal("expected root to be internal node")
+	}
+
+	// Scan all rows and verify order and count
+	rows, err := table.ScanRows()
+	if err != nil {
+		t.Fatalf("ScanRows: %v", err)
+	}
+	if len(rows) != numRows {
+		t.Fatalf("expected %d rows, got %d", numRows, len(rows))
+	}
+
+	for i, row := range rows {
+		expected := int32(i + 1)
+		if row.Values[0].IntVal != expected {
+			t.Errorf("row %d: expected id %d, got %d", i, expected, row.Values[0].IntVal)
+			break
+		}
+	}
+
+	// Verify key lookup works
+	for _, key := range []uint32{1, 50000, 100000} {
+		row, err := table.FindRowByKey(key)
+		if err != nil {
+			t.Fatalf("FindRowByKey(%d): %v", key, err)
+		}
+		expected := fmt.Sprintf("row-%06d", key)
+		if row.Values[1].StrVal != expected {
+			t.Errorf("FindRowByKey(%d): expected %q, got %q", key, expected, row.Values[1].StrVal)
+		}
+	}
+}
+
 func TestGetMaxKey(t *testing.T) {
 	page := make([]byte, PageSize)
 	InitLeafNode(page)

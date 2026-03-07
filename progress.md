@@ -81,5 +81,18 @@
 ### Task 6: 技術ドキュメントと検証レポートの生成（docs/）
 - `docs/architecture.md` 作成: 全体アーキテクチャ図（REPL → Compiler → VM → Storage）、各コンポーネント（Lexer, Parser, AST, VM, Pager, Table, B-Tree）の役割と詳細解説、制約・未実装機能の一覧
 - `docs/file_format.md` 作成: ページ構造（4096B固定長）、ノード共通ヘッダ（9B）、Leaf Nodeレイアウト（ヘッダ13B + 可変長セル）、Internal Nodeレイアウト（ヘッダ13B + 固定長8Bセル）、行データシリアライズ形式（INTEGER 4B / TEXT 2B+N）、B-Tree操作（挿入・検索・フルスキャン）のアルゴリズム解説
-- `docs/benchmark_report.md` 作成: Apple M4 Pro環境でのベンチマーク結果を表形式で整理、INSERT（自作: 166ms vs SQLite: 13ms、約12.7倍差）、SELECT（フルスキャンは自作が約2.6倍速、キー検索は約217倍遅い）、ボトルネック分析（セルオフセット線形走査、メモリアロケーション、Leaf分割の非効率性、フルスキャンベースのSELECT、Internal Node分割未実装）
+- `docs/benchmark_report.md` 作成: Apple M4 Pro環境でのベンチマーク結果を表形式で整理、INSERT（自作: 166ms vs SQLite: 13ms、約12.7倍差）、SELECT（フルスキャンは自作が約2.6倍速、キー検索は約217倍遅い）、ボトルネット分析（セルオフセット線形走査、メモリアロケーション、Leaf分割の非効率性、フルスキャンベースのSELECT、Internal Node分割未実装）
+- `make quality` 全パス確認済み
+
+### Task 7: Internal Node 分割の実装
+- `insertIntoParent` を全面改修: Internal Node が満杯時の再帰的分割ロジックを実装
+  - 全エントリを収集し、中央値で分割、中央値キーを親に伝播
+  - 再帰的に上位ノードも分割可能（多段 Internal Node 対応）
+  - `updateChildrenParent` による子ノードの親ポインタ一括更新
+  - `createNewRoot` による新ルート作成との連携
+- `splitAndInsert` のバグ修正: `InitLeafNode` による親ポインタ・nextLeaf ポインタのリセット問題を修正
+  - 分割前に `oldParent` と `oldNextLeaf` を保存し、再初期化後に復元
+- B-Tree テスト追加: `TestBTreeInternalNodeSplit` — 10万件INSERT + 全件スキャン + キー検索の検証
+- 比較テスト追加: `TestCompareLargeDatasetInternalSplit` — 5,000件での自作エンジン vs SQLite 出力比較
+- ベンチマーク有効化: `BenchmarkOurs_Insert100000` の `Skip` を除去し、10万件INSERT ベンチマークを有効化
 - `make quality` 全パス確認済み
