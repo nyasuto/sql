@@ -37,7 +37,7 @@ Go言語を用いてゼロからSQLiteライクなデータベースエンジン
 - [x] **Task 6: 技術ドキュメントと検証レポートの生成（docs/）**
   - `docs/architecture.md`, `docs/file_format.md`, `docs/benchmark_report.md` を作成する。
 
-### Phase 3: B-Tree完成・クエリ最適化
+### Phase 3: B-Tree完成・クエリ最適化（完了）
 
 - [x] **Task 7: Internal Node 分割の実装**
   - Internal Node の再帰的分割ロジックを追加し、約4万件のINSERT上限を撤廃する。
@@ -50,7 +50,7 @@ Go言語を用いてゼロからSQLiteライクなデータベースエンジン
   - 該当する場合は `FindRowByKey` を使用してO(log n)検索に切り替える。
   - ベンチマーク再計測で効果を確認する。
 
-### Phase 4: CRUD完成・性能改善
+### Phase 4: CRUD完成・性能改善（完了）
 
 - [x] **Task 9: DELETE 文の実装**
   - Lexer/Parser に `DELETE FROM table WHERE ...` の対応を追加する。
@@ -69,7 +69,7 @@ Go言語を用いてゼロからSQLiteライクなデータベースエンジン
   - シリアライズバッファの再利用: `InsertRow` での `make([]byte, PageSize)` を `sync.Pool` 等で再利用する。
   - Leaf分割の効率化: ページ内バイト列の直接 `copy` で分割する。
 
-### Phase 5: 発展的機能
+### Phase 5: 発展的機能（完了）
 
 - [x] **Task 12: ORDER BY の実装**
   - Parser に ORDER BY 句の解析を追加する。
@@ -82,3 +82,47 @@ Go言語を用いてゼロからSQLiteライクなデータベースエンジン
 - [x] **Task 14: トランザクション / WAL の実装**
   - BEGIN / COMMIT / ROLLBACK の対応を追加する。
   - Write-Ahead Logging による障害復旧の基盤を構築する。
+
+### Phase 6: 範囲スキャン最適化・SQL機能拡充
+
+- [ ] **Task 15: B-Tree 範囲スキャンの実装**
+  - Step 1: `internal/storage/btree_test.go` に `ScanRowsInRange(minKey, maxKey)` のテストを追加（範囲内行の返却、境界値、0件、全件）。
+  - Step 2: `internal/storage/table.go` に `ScanRowsInRange` を実装。`findLeaf(minKey)` でスキャン開始Leafを特定し、key > maxKey で打ち切り。
+  - Step 3: `internal/vm/vm.go` の `execSelect` に `extractPrimaryKeyRange` を追加。WHERE句がプライマリキー範囲条件の場合 `ScanRowsInRange` に切り替え。
+  - Step 4: `make benchmark` で範囲フィルタの改善を計測し、`docs/benchmark_report.md` を更新。
+
+- [ ] **Task 16: COUNT / MIN / MAX 集約関数の実装**
+  - Step 1: `internal/compiler/ast.go` に `FunctionCallExpr` を追加。`parsePrimaryExpression` で `ident(` パターンを検出。パーサーテスト追加。
+  - Step 2: VMに集約処理を追加。COUNT(*) は行数、MIN/MAX はフルスキャンで計算。VMテスト追加。
+  - Step 3: 本家SQLiteとの比較テスト（`TestCompareCountStar`, `TestCompareMinMax`）を追加。
+
+- [ ] **Task 17: SUM / AVG 集約関数の追加**
+  - Step 1: VMの集約ハンドラに SUM / AVG を追加。VMテスト追加。
+  - Step 2: 本家SQLiteとの比較テスト（`TestCompareSumAvg`）を追加。
+
+- [ ] **Task 18: LIMIT / OFFSET の実装**
+  - Step 1: `TokenLimit`, `TokenOffset` を追加。`SelectStatement` に `Limit *int` / `Offset *int` を追加。パーサーテスト追加。
+  - Step 2: `execSelect` でフィルタ+ソート後に OFFSET スキップ、LIMIT 件数返却。VMテスト追加。
+  - Step 3: 本家SQLiteとの比較テスト（`TestCompareLimitOffset`）を追加。
+
+### Phase 7: SQL準拠性・DDL拡充
+
+- [ ] **Task 19: NULL リテラルと IS NULL / IS NOT NULL の実装**
+  - Step 1: `TokenNull`, `TokenIs`, `TokenNot` を追加。`NullLiteral` / `IsNullExpr` / `IsNotNullExpr` をASTに追加。パーサーテスト追加。
+  - Step 2: VMでのNULL評価（`evalLiteral`, `evalWhere`, `compareValues`, `formatValue`）を実装。VMテスト追加。
+  - Step 3: カラムリスト付きINSERTで省略カラムにNULLをデフォルトセット。本家SQLiteとの比較テスト追加。
+
+- [ ] **Task 20: DROP TABLE の実装**
+  - Step 1: `TokenDrop` を追加。`DropTableStatement` をASTに追加。`parseDropTable` を実装。パーサーテスト追加。
+  - Step 2: VMに `execDropTable` を実装（テーブルカタログから除去、`saveCatalog()` で更新）。VMテスト追加。
+  - Step 3: 本家SQLiteとの比較テスト（同名テーブル再作成、削除済みテーブルへのアクセスエラー）を追加。
+
+- [ ] **Task 21: LIKE 演算子の実装**
+  - Step 1: `TokenLike` を追加。`parseComparison` で `expr LIKE expr` を解析。パーサーテスト追加。
+  - Step 2: VMに `matchLike(text, pattern)` を実装（`%` / `_` ワイルドカード対応）。VMテスト追加。
+  - Step 3: 本家SQLiteとの比較テスト（`TestCompareLike`）を追加。
+
+- [ ] **Task 22: ドキュメント更新**
+  - `docs/architecture.md` を現在の実装状態に合わせて更新。
+  - `docs/file_format.md` にカタログページ（ページ0）とWALファイルのフォーマットを追記。
+  - `README.md` に新しいSQL構文の使用例を追加。制約・未実装機能リストを更新。
