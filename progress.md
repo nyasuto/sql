@@ -127,3 +127,22 @@
 - VM テスト追加（4テスト）: `TestUpdateByPrimaryKey`, `TestUpdateMultipleColumns`, `TestUpdateByCondition`, `TestUpdateAll`
 - 本家SQLite比較テスト追加（4テスト）: `TestCompareUpdateByPrimaryKey`, `TestCompareUpdateMultipleColumns`, `TestCompareUpdateByCondition`, `TestCompareUpdateAll`
 - `make quality` 全パス確認済み
+
+### Task 11: パフォーマンス改善（メモリ・CPU）
+- セルオフセットテーブル導入: `LeafCellOffsets` 関数を `btree.go` に追加。全セルのバイトオフセットを1パスO(n)で計算し、反復処理をO(n²)からO(n)に改善
+  - `InsertLeafCell`, `DeleteLeafCell`, `GetMaxKey` をプリコンピュートオフセットで最適化
+  - `ScanRows` のフルスキャンもバッチオフセット計算に変更
+- sync.Pool によるバッファ再利用: `serializePool` と `splitBufPool` を `table.go` に導入
+  - `InsertRow` でのシリアライズバッファ（4096B）を毎回 `make` する代わりに `sync.Pool` で再利用
+  - Leaf分割時のテンポラリバッファも `sync.Pool` で再利用
+- Leaf分割の効率化: `splitAndInsert` を全面改修
+  - 旧方式: 全セルをGoスライスにコピー → ソート → 再挿入（セルごとにメモリ確保）
+  - 新方式: ページバイト列を直接テンポラリバッファにコピー → プリコンピュートオフセットで読み取り → `leafAppendCell` でO(1)追記
+- 単一キー操作（FindRowByKey, DeleteRowByKey）をアロケーション不要の直線走査+早期終了に最適化
+- ベンチマーク結果:
+  - INSERT 1万件: 166ms → 15.7ms（約10.6倍高速化）、メモリ 50MB → 18.8MB（62%削減）
+  - INSERT 対SQLite比: 12.7倍遅い → 1.2倍遅い
+  - キー検索: 775ns → 745ns（対SQLite比 6.6倍速い → 8.2倍速い）
+  - フルスキャン: 1.66ms → 1.52ms（約8.5%改善）
+- `docs/benchmark_report.md` を最新のベンチマーク結果で更新
+- `make quality` 全パス確認済み

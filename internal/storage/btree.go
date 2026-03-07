@@ -108,6 +108,20 @@ func leafCellOffset(page []byte, cellIndex uint32) int {
 	return offset
 }
 
+// LeafCellOffsets computes byte offsets for all cells in one O(n) pass.
+// Returns n+1 entries: offsets[i] = start of cell i, offsets[n] = total used bytes.
+func LeafCellOffsets(page []byte, numCells uint32) []int {
+	offsets := make([]int, numCells+1)
+	offset := LeafHeaderSize
+	for i := uint32(0); i < numCells; i++ {
+		offsets[i] = offset
+		rowSize := int(ReadUint16(page, offset+4))
+		offset += 4 + 2 + rowSize
+	}
+	offsets[numCells] = offset
+	return offsets
+}
+
 // LeafCellKey returns the key of the cell at index i.
 func LeafCellKey(page []byte, cellIndex uint32) uint32 {
 	offset := leafCellOffset(page, cellIndex)
@@ -128,11 +142,6 @@ func LeafCellTotalSize(page []byte, cellIndex uint32) int {
 	return 4 + 2 + rowSize // key + rowSize header + rowData
 }
 
-// leafUsedBytes returns the total bytes used by the header + all cells.
-func leafUsedBytes(page []byte) int {
-	return leafCellOffset(page, GetNumCells(page))
-}
-
 // InitLeafNode initializes a page as an empty leaf node.
 func InitLeafNode(page []byte) {
 	SetNodeType(page, NodeLeaf)
@@ -145,36 +154,46 @@ func InitLeafNode(page []byte) {
 // Returns false if the page is full and needs splitting.
 func InsertLeafCell(page []byte, key uint32, rowData []byte) bool {
 	cellSize := 4 + 2 + len(rowData) // key + rowSize + data
-	used := leafUsedBytes(page)
+	numCells := GetNumCells(page)
+	offsets := LeafCellOffsets(page, numCells)
+	used := offsets[numCells]
 	if used+cellSize > PageSize {
 		return false // needs split
 	}
 
-	numCells := GetNumCells(page)
-
-	// Find insertion point (sorted by key)
+	// Find insertion point (sorted by key) using precomputed offsets
 	insertIdx := uint32(0)
-	for insertIdx < numCells && LeafCellKey(page, insertIdx) < key {
+	for insertIdx < numCells && ReadUint32(page, offsets[insertIdx]) < key {
 		insertIdx++
 	}
 
 	// Shift cells right to make room
 	if insertIdx < numCells {
-		// Calculate bytes from insertIdx to end
-		srcOffset := leafCellOffset(page, insertIdx)
-		endOffset := used
-		shiftLen := endOffset - srcOffset
+		srcOffset := offsets[insertIdx]
+		shiftLen := used - srcOffset
 		copy(page[srcOffset+cellSize:], page[srcOffset:srcOffset+shiftLen])
 	}
 
 	// Write the new cell
-	offset := leafCellOffset(page, insertIdx)
+	offset := offsets[insertIdx]
 	WriteUint32(page, offset, key)
 	WriteUint16(page, offset+4, uint16(len(rowData)))
 	copy(page[offset+6:], rowData)
 
 	SetNumCells(page, numCells+1)
 	return true
+}
+
+// leafAppendCell appends a cell at the given byte offset without searching for
+// the insertion point. Used during splits where cells are written in order.
+// Returns the offset after the written cell.
+func leafAppendCell(page []byte, offset int, key uint32, rowData []byte) int {
+	WriteUint32(page, offset, key)
+	WriteUint16(page, offset+4, uint16(len(rowData)))
+	copy(page[offset+6:], rowData)
+	n := GetNumCells(page)
+	SetNumCells(page, n+1)
+	return offset + 4 + 2 + len(rowData)
 }
 
 // --- Internal node accessors ---
@@ -258,12 +277,14 @@ func DeleteLeafCell(page []byte, cellIndex uint32) {
 		return
 	}
 
-	cellStart := leafCellOffset(page, cellIndex)
-	cellSize := LeafCellTotalSize(page, cellIndex)
-	endOffset := leafUsedBytes(page)
+	offsets := LeafCellOffsets(page, numCells)
+	cellStart := offsets[cellIndex]
+	cellEnd := offsets[cellIndex+1]
+	cellSize := cellEnd - cellStart
+	endOffset := offsets[numCells]
 
 	// Shift everything after the deleted cell left
-	copy(page[cellStart:], page[cellStart+cellSize:endOffset])
+	copy(page[cellStart:], page[cellEnd:endOffset])
 
 	// Zero out the freed space at the end
 	for i := endOffset - cellSize; i < endOffset; i++ {
@@ -281,7 +302,8 @@ func GetMaxKey(page []byte) uint32 {
 	}
 	switch GetNodeType(page) {
 	case NodeLeaf:
-		return LeafCellKey(page, numCells-1)
+		offsets := LeafCellOffsets(page, numCells)
+		return ReadUint32(page, offsets[numCells-1])
 	case NodeInternal:
 		return InternalCellKey(page, numCells-1)
 	default:

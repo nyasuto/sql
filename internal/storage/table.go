@@ -2,6 +2,7 @@ package storage
 
 import (
 	"fmt"
+	"sync"
 )
 
 // Row format:
@@ -38,6 +39,16 @@ type Value struct {
 	IntVal int32
 	StrVal string
 	IsNull bool
+}
+
+// serializePool reuses buffers for row serialization in InsertRow.
+var serializePool = sync.Pool{
+	New: func() any { b := make([]byte, PageSize); return &b },
+}
+
+// splitBufPool reuses page-sized buffers for leaf split operations.
+var splitBufPool = sync.Pool{
+	New: func() any { b := make([]byte, PageSize); return &b },
 }
 
 // Table manages data storage for a single table using a B-Tree.
@@ -144,9 +155,11 @@ func (t *Table) getKey(row *Row) uint32 {
 
 // InsertRow adds a row to the table's B-Tree.
 func (t *Table) InsertRow(row *Row) error {
-	buf := make([]byte, PageSize)
+	bufPtr := serializePool.Get().(*[]byte)
+	buf := *bufPtr
 	rowSize, err := SerializeRow(t.Schema, row, buf)
 	if err != nil {
+		serializePool.Put(bufPtr)
 		return err
 	}
 	rowData := buf[:rowSize]
@@ -158,27 +171,39 @@ func (t *Table) InsertRow(row *Row) error {
 
 	leafPage, err := t.Pager.GetPage(leafPageNum)
 	if err != nil {
+		serializePool.Put(bufPtr)
 		return err
 	}
 
-	// Check for duplicate key
+	// Check for duplicate key with linear walk (no allocation, early exit)
 	numCells := GetNumCells(leafPage)
+	offset := LeafHeaderSize
 	for i := uint32(0); i < numCells; i++ {
-		if LeafCellKey(leafPage, i) == key {
+		cellKey := ReadUint32(leafPage, offset)
+		if cellKey == key {
+			serializePool.Put(bufPtr)
 			return fmt.Errorf("duplicate key: %d", key)
 		}
+		if cellKey > key {
+			break
+		}
+		rs := int(ReadUint16(leafPage, offset+4))
+		offset += 4 + 2 + rs
 	}
 
 	// Try to insert into the leaf
 	if InsertLeafCell(leafPage, key, rowData) {
+		serializePool.Put(bufPtr)
 		t.NumRows++
 		return nil
 	}
 
 	// Leaf is full, need to split
 	if err := t.splitAndInsert(leafPageNum, key, rowData); err != nil {
+		serializePool.Put(bufPtr)
 		return err
 	}
+	serializePool.Put(bufPtr)
 	t.NumRows++
 	return nil
 }
@@ -199,6 +224,7 @@ func (t *Table) findLeaf(key uint32) uint32 {
 }
 
 // splitAndInsert splits a full leaf and inserts the key+rowData.
+// Uses a temp buffer and direct byte copies to avoid per-cell allocations.
 func (t *Table) splitAndInsert(oldPageNum uint32, key uint32, rowData []byte) error {
 	oldPage, err := t.Pager.GetPage(oldPageNum)
 	if err != nil {
@@ -213,53 +239,61 @@ func (t *Table) splitAndInsert(oldPageNum uint32, key uint32, rowData []byte) er
 	}
 	InitLeafNode(newPage)
 
-	// Collect all existing cells + the new one, sorted by key
 	oldNumCells := GetNumCells(oldPage)
-	type cell struct {
-		key     uint32
-		rowData []byte
-	}
-	cells := make([]cell, 0, oldNumCells+1)
-
-	for i := uint32(0); i < oldNumCells; i++ {
-		cells = append(cells, cell{
-			key:     LeafCellKey(oldPage, i),
-			rowData: append([]byte(nil), LeafCellValue(oldPage, i)...),
-		})
-	}
-
-	// Insert the new cell in sorted order
-	inserted := false
-	sorted := make([]cell, 0, len(cells)+1)
-	for _, c := range cells {
-		if !inserted && key < c.key {
-			sorted = append(sorted, cell{key: key, rowData: rowData})
-			inserted = true
-		}
-		sorted = append(sorted, c)
-	}
-	if !inserted {
-		sorted = append(sorted, cell{key: key, rowData: rowData})
-	}
-
-	// Split point: left gets roughly half
-	splitPoint := uint32(len(sorted)) / 2
+	totalCells := oldNumCells + 1
+	splitPoint := totalCells / 2
 
 	// Save pointers before re-initializing the old page
 	oldParent := GetParentPage(oldPage)
 	oldNextLeaf := GetLeafNextLeaf(oldPage)
 
+	// Copy old page to temp buffer so we can read cells after re-init
+	tmpBufPtr := splitBufPool.Get().(*[]byte)
+	tmpBuf := *tmpBufPtr
+	copy(tmpBuf, oldPage)
+
+	// Precompute offsets on the temp buffer
+	offsets := LeafCellOffsets(tmpBuf, oldNumCells)
+
+	// Find insertion point for the new cell in sorted order
+	insertIdx := uint32(0)
+	for insertIdx < oldNumCells && ReadUint32(tmpBuf, offsets[insertIdx]) < key {
+		insertIdx++
+	}
+
 	// Re-initialize old page as leaf
 	InitLeafNode(oldPage)
 	SetParentPage(oldPage, oldParent)
-	for i := uint32(0); i < splitPoint; i++ {
-		InsertLeafCell(oldPage, sorted[i].key, sorted[i].rowData)
+
+	// Distribute cells directly to target pages using leafAppendCell
+	leftOffset := LeafHeaderSize
+	rightOffset := LeafHeaderSize
+
+	for logicalIdx := uint32(0); logicalIdx < totalCells; logicalIdx++ {
+		var cellKey uint32
+		var cellData []byte
+
+		if logicalIdx == insertIdx {
+			cellKey = key
+			cellData = rowData
+		} else {
+			physIdx := logicalIdx
+			if logicalIdx > insertIdx {
+				physIdx = logicalIdx - 1
+			}
+			cellKey = ReadUint32(tmpBuf, offsets[physIdx])
+			rs := int(ReadUint16(tmpBuf, offsets[physIdx]+4))
+			cellData = tmpBuf[offsets[physIdx]+6 : offsets[physIdx]+6+rs]
+		}
+
+		if logicalIdx < splitPoint {
+			leftOffset = leafAppendCell(oldPage, leftOffset, cellKey, cellData)
+		} else {
+			rightOffset = leafAppendCell(newPage, rightOffset, cellKey, cellData)
+		}
 	}
 
-	// Fill new page
-	for i := splitPoint; i < uint32(len(sorted)); i++ {
-		InsertLeafCell(newPage, sorted[i].key, sorted[i].rowData)
-	}
+	splitBufPool.Put(tmpBufPtr)
 
 	// Maintain next-leaf pointers
 	SetLeafNextLeaf(newPage, oldNextLeaf)
@@ -484,8 +518,10 @@ func (t *Table) ScanRows() ([]*Row, error) {
 		}
 
 		numCells := GetNumCells(page)
+		offsets := LeafCellOffsets(page, numCells)
 		for i := uint32(0); i < numCells; i++ {
-			rowData := LeafCellValue(page, i)
+			rs := int(ReadUint16(page, offsets[i]+4))
+			rowData := page[offsets[i]+6 : offsets[i]+6+rs]
 			row, _, err := DeserializeRow(t.Schema, rowData)
 			if err != nil {
 				return nil, fmt.Errorf("deserialize row on page %d cell %d: %w", pageNum, i, err)
@@ -500,6 +536,7 @@ func (t *Table) ScanRows() ([]*Row, error) {
 }
 
 // FindRowByKey searches for a row with the given key using B-Tree traversal.
+// Uses a single linear walk with early exit (no allocation).
 func (t *Table) FindRowByKey(key uint32) (*Row, error) {
 	leafPageNum := t.findLeaf(key)
 	page, err := t.Pager.GetPage(leafPageNum)
@@ -508,21 +545,26 @@ func (t *Table) FindRowByKey(key uint32) (*Row, error) {
 	}
 
 	numCells := GetNumCells(page)
+	offset := LeafHeaderSize
 	for i := uint32(0); i < numCells; i++ {
-		if LeafCellKey(page, i) == key {
-			rowData := LeafCellValue(page, i)
+		cellKey := ReadUint32(page, offset)
+		rs := int(ReadUint16(page, offset+4))
+		if cellKey == key {
+			rowData := page[offset+6 : offset+6+rs]
 			row, _, err := DeserializeRow(t.Schema, rowData)
-			if err != nil {
-				return nil, err
-			}
-			return row, nil
+			return row, err
 		}
+		if cellKey > key {
+			break
+		}
+		offset += 4 + 2 + rs
 	}
 
 	return nil, fmt.Errorf("key %d not found", key)
 }
 
 // DeleteRowByKey removes a row with the given key from the B-Tree.
+// Uses a single linear walk with early exit (no allocation).
 func (t *Table) DeleteRowByKey(key uint32) error {
 	leafPageNum := t.findLeaf(key)
 	page, err := t.Pager.GetPage(leafPageNum)
@@ -531,12 +573,19 @@ func (t *Table) DeleteRowByKey(key uint32) error {
 	}
 
 	numCells := GetNumCells(page)
+	offset := LeafHeaderSize
 	for i := uint32(0); i < numCells; i++ {
-		if LeafCellKey(page, i) == key {
+		cellKey := ReadUint32(page, offset)
+		if cellKey == key {
 			DeleteLeafCell(page, i)
 			t.NumRows--
 			return nil
 		}
+		if cellKey > key {
+			break
+		}
+		rs := int(ReadUint16(page, offset+4))
+		offset += 4 + 2 + rs
 	}
 
 	return fmt.Errorf("key %d not found", key)
