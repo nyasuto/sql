@@ -100,7 +100,7 @@ Go言語を用いてゼロからSQLiteライクなデータベースエンジン
   - Step 1: VMの集約ハンドラに SUM / AVG を追加。VMテスト追加。
   - Step 2: 本家SQLiteとの比較テスト（`TestCompareSumAvg`）を追加。
 
-- [ ] **Task 18: LIMIT / OFFSET の実装**
+- [x] **Task 18: LIMIT / OFFSET の実装**
   - Step 1: `TokenLimit`, `TokenOffset` を追加。`SelectStatement` に `Limit *int` / `Offset *int` を追加。パーサーテスト追加。
   - Step 2: `execSelect` でフィルタ+ソート後に OFFSET スキップ、LIMIT 件数返却。VMテスト追加。
   - Step 3: 本家SQLiteとの比較テスト（`TestCompareLimitOffset`）を追加。

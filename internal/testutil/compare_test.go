@@ -629,3 +629,33 @@ func TestCompareTransactionRollbackUpdate(t *testing.T) {
 
 	selectAndCompare(t, v, db, "SELECT * FROM t")
 }
+
+func TestCompareLimitOffset(t *testing.T) {
+	v, db := newTestEnv(t)
+
+	execBoth(t, v, db, "CREATE TABLE t (id INTEGER PRIMARY KEY, val INTEGER)")
+	for i := 1; i <= 20; i++ {
+		execBoth(t, v, db, fmt.Sprintf("INSERT INTO t VALUES (%d, %d)", i, i*10))
+	}
+
+	// LIMIT only
+	selectAndCompare(t, v, db, "SELECT * FROM t LIMIT 5")
+
+	// LIMIT + OFFSET
+	selectAndCompare(t, v, db, "SELECT * FROM t LIMIT 5 OFFSET 10")
+
+	// LIMIT with WHERE
+	selectAndCompare(t, v, db, "SELECT * FROM t WHERE val > 100 LIMIT 3")
+
+	// LIMIT with ORDER BY DESC
+	selectAndCompare(t, v, db, "SELECT * FROM t ORDER BY id DESC LIMIT 5")
+
+	// LIMIT + OFFSET with ORDER BY
+	selectAndCompare(t, v, db, "SELECT * FROM t ORDER BY id DESC LIMIT 3 OFFSET 2")
+
+	// OFFSET beyond total rows → empty result
+	selectAndCompare(t, v, db, "SELECT * FROM t LIMIT 10 OFFSET 100")
+
+	// LIMIT 0
+	selectAndCompare(t, v, db, "SELECT * FROM t LIMIT 0")
+}

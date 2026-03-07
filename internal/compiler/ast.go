@@ -35,12 +35,14 @@ type OrderByClause struct {
 	Desc   bool
 }
 
-// SelectStatement represents SELECT ... FROM ... WHERE ... ORDER BY ...
+// SelectStatement represents SELECT ... FROM ... WHERE ... ORDER BY ... LIMIT ... OFFSET ...
 type SelectStatement struct {
 	Columns   []Expression
 	TableName string
 	Where     Expression
 	OrderBy   []OrderByClause
+	Limit     *int
+	Offset    *int
 }
 
 func (*SelectStatement) statementNode() {}

@@ -188,6 +188,60 @@ func TestParseFunctionCall(t *testing.T) {
 	}
 }
 
+func TestParseLimitOffset(t *testing.T) {
+	tests := []struct {
+		input  string
+		limit  *int
+		offset *int
+	}{
+		{"SELECT * FROM users LIMIT 10", intPtr(10), nil},
+		{"SELECT * FROM users LIMIT 10 OFFSET 5", intPtr(10), intPtr(5)},
+		{"SELECT * FROM users WHERE id > 3 LIMIT 2", intPtr(2), nil},
+		{"SELECT * FROM users ORDER BY id LIMIT 5 OFFSET 0", intPtr(5), intPtr(0)},
+	}
+
+	for _, tt := range tests {
+		p := NewParser(tt.input)
+		stmt, err := p.Parse()
+		if err != nil {
+			t.Errorf("Parse(%q) error: %v", tt.input, err)
+			continue
+		}
+
+		sel, ok := stmt.(*SelectStatement)
+		if !ok {
+			t.Errorf("Parse(%q) expected *SelectStatement, got %T", tt.input, stmt)
+			continue
+		}
+
+		if tt.limit == nil {
+			if sel.Limit != nil {
+				t.Errorf("Parse(%q) expected Limit=nil, got %d", tt.input, *sel.Limit)
+			}
+		} else {
+			if sel.Limit == nil {
+				t.Errorf("Parse(%q) expected Limit=%d, got nil", tt.input, *tt.limit)
+			} else if *sel.Limit != *tt.limit {
+				t.Errorf("Parse(%q) Limit=%d, want %d", tt.input, *sel.Limit, *tt.limit)
+			}
+		}
+
+		if tt.offset == nil {
+			if sel.Offset != nil {
+				t.Errorf("Parse(%q) expected Offset=nil, got %d", tt.input, *sel.Offset)
+			}
+		} else {
+			if sel.Offset == nil {
+				t.Errorf("Parse(%q) expected Offset=%d, got nil", tt.input, *tt.offset)
+			} else if *sel.Offset != *tt.offset {
+				t.Errorf("Parse(%q) Offset=%d, want %d", tt.input, *sel.Offset, *tt.offset)
+			}
+		}
+	}
+}
+
+func intPtr(n int) *int { return &n }
+
 func TestParseError(t *testing.T) {
 	tests := []string{
 		"INVALID QUERY",

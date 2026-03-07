@@ -896,3 +896,72 @@ func TestBeginTransactionSyntax(t *testing.T) {
 		t.Fatalf("expected 1 row, got %d", len(sel.Rows))
 	}
 }
+
+func TestLimitOnly(t *testing.T) {
+	v := newTestVM()
+	execSQL(t, v, "CREATE TABLE t (id INTEGER PRIMARY KEY, val INTEGER)")
+	for i := 1; i <= 10; i++ {
+		execSQL(t, v, fmt.Sprintf("INSERT INTO t VALUES (%d, %d)", i, i*10))
+	}
+
+	sel := execSQL(t, v, "SELECT * FROM t LIMIT 3")
+	if len(sel.Rows) != 3 {
+		t.Fatalf("expected 3 rows, got %d", len(sel.Rows))
+	}
+	if sel.Rows[0][0] != "1" || sel.Rows[2][0] != "3" {
+		t.Errorf("unexpected rows: first=%s, last=%s", sel.Rows[0][0], sel.Rows[2][0])
+	}
+}
+
+func TestLimitOffset(t *testing.T) {
+	v := newTestVM()
+	execSQL(t, v, "CREATE TABLE t (id INTEGER PRIMARY KEY, val INTEGER)")
+	for i := 1; i <= 10; i++ {
+		execSQL(t, v, fmt.Sprintf("INSERT INTO t VALUES (%d, %d)", i, i*10))
+	}
+
+	sel := execSQL(t, v, "SELECT * FROM t LIMIT 3 OFFSET 5")
+	if len(sel.Rows) != 3 {
+		t.Fatalf("expected 3 rows, got %d", len(sel.Rows))
+	}
+	if sel.Rows[0][0] != "6" || sel.Rows[2][0] != "8" {
+		t.Errorf("unexpected rows: first=%s, last=%s", sel.Rows[0][0], sel.Rows[2][0])
+	}
+}
+
+func TestLimitOffsetBeyondRows(t *testing.T) {
+	v := newTestVM()
+	execSQL(t, v, "CREATE TABLE t (id INTEGER PRIMARY KEY, val INTEGER)")
+	for i := 1; i <= 5; i++ {
+		execSQL(t, v, fmt.Sprintf("INSERT INTO t VALUES (%d, %d)", i, i*10))
+	}
+
+	// OFFSET beyond total rows
+	sel := execSQL(t, v, "SELECT * FROM t LIMIT 10 OFFSET 100")
+	if len(sel.Rows) != 0 {
+		t.Fatalf("expected 0 rows, got %d", len(sel.Rows))
+	}
+
+	// LIMIT larger than remaining rows after OFFSET
+	sel = execSQL(t, v, "SELECT * FROM t LIMIT 100 OFFSET 3")
+	if len(sel.Rows) != 2 {
+		t.Fatalf("expected 2 rows, got %d", len(sel.Rows))
+	}
+}
+
+func TestLimitWithOrderBy(t *testing.T) {
+	v := newTestVM()
+	execSQL(t, v, "CREATE TABLE t (id INTEGER PRIMARY KEY, val INTEGER)")
+	for i := 1; i <= 10; i++ {
+		execSQL(t, v, fmt.Sprintf("INSERT INTO t VALUES (%d, %d)", i, (11-i)*10))
+	}
+
+	sel := execSQL(t, v, "SELECT * FROM t ORDER BY val ASC LIMIT 3")
+	if len(sel.Rows) != 3 {
+		t.Fatalf("expected 3 rows, got %d", len(sel.Rows))
+	}
+	// val ASC: 10, 20, 30 → id = 10, 9, 8
+	if sel.Rows[0][0] != "10" || sel.Rows[1][0] != "9" || sel.Rows[2][0] != "8" {
+		t.Errorf("unexpected order: %v, %v, %v", sel.Rows[0], sel.Rows[1], sel.Rows[2])
+	}
+}

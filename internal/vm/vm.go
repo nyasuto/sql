@@ -238,11 +238,17 @@ func (vm *VM) execSelect(stmt *compiler.SelectStatement) (*Result, error) {
 			// Key not found — return empty result
 			return &Result{Columns: outputCols}, nil
 		}
-		outRow := make([]string, len(colIndices))
-		for i, idx := range colIndices {
-			outRow[i] = formatValue(row.Values[idx])
+		rows := []*storage.Row{row}
+		rows = applyLimitOffset(rows, stmt.Limit, stmt.Offset)
+		result := &Result{Columns: outputCols}
+		for _, r := range rows {
+			outRow := make([]string, len(colIndices))
+			for i, idx := range colIndices {
+				outRow[i] = formatValue(r.Values[idx])
+			}
+			result.Rows = append(result.Rows, outRow)
 		}
-		return &Result{Columns: outputCols, Rows: [][]string{outRow}}, nil
+		return result, nil
 	}
 
 	// Try primary key range scan optimization
@@ -271,6 +277,8 @@ func (vm *VM) execSelect(stmt *compiler.SelectStatement) (*Result, error) {
 				return nil, err
 			}
 		}
+
+		matchedRows = applyLimitOffset(matchedRows, stmt.Limit, stmt.Offset)
 
 		result := &Result{Columns: outputCols}
 		for _, row := range matchedRows {
@@ -311,6 +319,9 @@ func (vm *VM) execSelect(stmt *compiler.SelectStatement) (*Result, error) {
 		}
 	}
 
+	// Apply LIMIT / OFFSET
+	matchedRows = applyLimitOffset(matchedRows, stmt.Limit, stmt.Offset)
+
 	// Project
 	result := &Result{Columns: outputCols}
 	for _, row := range matchedRows {
@@ -322,6 +333,20 @@ func (vm *VM) execSelect(stmt *compiler.SelectStatement) (*Result, error) {
 	}
 
 	return result, nil
+}
+
+// applyLimitOffset applies OFFSET then LIMIT to a row slice.
+func applyLimitOffset(rows []*storage.Row, limit, offset *int) []*storage.Row {
+	if offset != nil {
+		if *offset >= len(rows) {
+			return nil
+		}
+		rows = rows[*offset:]
+	}
+	if limit != nil && *limit < len(rows) {
+		rows = rows[:*limit]
+	}
+	return rows
 }
 
 // hasAggregate checks if any of the select columns contain aggregate functions.

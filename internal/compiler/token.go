@@ -51,6 +51,8 @@ const (
 	TokenCommit      // COMMIT
 	TokenRollback    // ROLLBACK
 	TokenTransaction // TRANSACTION
+	TokenLimit       // LIMIT
+	TokenOffset      // OFFSET
 )
 
 type Token struct {
@@ -84,6 +86,8 @@ var keywords = map[string]TokenType{
 	"COMMIT":      TokenCommit,
 	"ROLLBACK":    TokenRollback,
 	"TRANSACTION": TokenTransaction,
+	"LIMIT":       TokenLimit,
+	"OFFSET":      TokenOffset,
 }
 
 func LookupKeyword(ident string) TokenType {

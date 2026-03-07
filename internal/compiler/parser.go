@@ -1,6 +1,9 @@
 package compiler
 
-import "fmt"
+import (
+	"fmt"
+	"strconv"
+)
 
 type Parser struct {
 	lexer   *Lexer
@@ -92,6 +95,34 @@ func (p *Parser) parseSelect() (*SelectStatement, error) {
 			return nil, err
 		}
 		stmt.OrderBy = orderBy
+	}
+
+	// optional LIMIT
+	if p.current.Type == TokenLimit {
+		p.nextToken()
+		if p.current.Type != TokenInteger {
+			return nil, fmt.Errorf("expected integer after LIMIT, got %q", p.current.Literal)
+		}
+		n, err := strconv.Atoi(p.current.Literal)
+		if err != nil {
+			return nil, fmt.Errorf("invalid LIMIT value: %s", p.current.Literal)
+		}
+		stmt.Limit = &n
+		p.nextToken()
+	}
+
+	// optional OFFSET
+	if p.current.Type == TokenOffset {
+		p.nextToken()
+		if p.current.Type != TokenInteger {
+			return nil, fmt.Errorf("expected integer after OFFSET, got %q", p.current.Literal)
+		}
+		n, err := strconv.Atoi(p.current.Literal)
+		if err != nil {
+			return nil, fmt.Errorf("invalid OFFSET value: %s", p.current.Literal)
+		}
+		stmt.Offset = &n
+		p.nextToken()
 	}
 
 	// optional semicolon

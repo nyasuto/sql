@@ -233,3 +233,17 @@
 - VM テスト追加（3テスト）: `TestSumAvg`, `TestSumAvgEmptyTable`, `TestAvgNonInteger`
 - 本家SQLite比較テスト追加（1テスト）: `TestCompareSumAvg`
 - `make quality` 全パス確認済み
+
+### Task 18: LIMIT / OFFSET の実装
+- Lexer/Parser に `LIMIT` / `OFFSET` キーワードを追加: `token.go`
+- AST の `SelectStatement` に `Limit *int` / `Offset *int` フィールドを追加: `ast.go`
+- `parseSelect` に LIMIT / OFFSET 句の解析を実装: `parser.go`
+  - `LIMIT n` で整数リテラルを解析、`OFFSET n` も同様
+  - ORDER BY の後、セミコロンの前に配置
+- VM に `applyLimitOffset` ヘルパー関数を追加: `vm.go`
+  - OFFSET でスキップ後に LIMIT で切り詰め
+  - 全3パス（PK等値検索、PK範囲スキャン、フルスキャン）で適用
+- パーサーテスト追加（4ケース）: `TestParseLimitOffset` — LIMIT のみ、LIMIT + OFFSET、WHERE付き、ORDER BY付き
+- VM テスト追加（4テスト）: `TestLimitOnly`, `TestLimitOffset`, `TestLimitOffsetBeyondRows`, `TestLimitWithOrderBy`
+- 本家SQLite比較テスト追加（1テスト）: `TestCompareLimitOffset` — 7パターン（LIMIT のみ、LIMIT + OFFSET、WHERE付き、ORDER BY DESC、ORDER BY + LIMIT + OFFSET、OFFSET 超過、LIMIT 0）
+- `make quality` 全パス確認済み
