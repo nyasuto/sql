@@ -136,6 +136,58 @@ func TestParseCreateTable(t *testing.T) {
 	}
 }
 
+func TestParseFunctionCall(t *testing.T) {
+	tests := []struct {
+		input    string
+		funcName string
+		numArgs  int
+		isStar   bool // first arg is *
+	}{
+		{"SELECT COUNT(*) FROM users", "COUNT", 1, true},
+		{"SELECT MIN(age) FROM users", "MIN", 1, false},
+		{"SELECT MAX(age) FROM users", "MAX", 1, false},
+		{"SELECT count(*) FROM users", "count", 1, true},
+	}
+
+	for _, tt := range tests {
+		p := NewParser(tt.input)
+		stmt, err := p.Parse()
+		if err != nil {
+			t.Errorf("Parse(%q) error: %v", tt.input, err)
+			continue
+		}
+
+		sel, ok := stmt.(*SelectStatement)
+		if !ok {
+			t.Errorf("Parse(%q) expected *SelectStatement, got %T", tt.input, stmt)
+			continue
+		}
+
+		if len(sel.Columns) != 1 {
+			t.Errorf("Parse(%q) expected 1 column, got %d", tt.input, len(sel.Columns))
+			continue
+		}
+
+		fn, ok := sel.Columns[0].(*FunctionCallExpr)
+		if !ok {
+			t.Errorf("Parse(%q) expected *FunctionCallExpr, got %T", tt.input, sel.Columns[0])
+			continue
+		}
+
+		if fn.Name != tt.funcName {
+			t.Errorf("Parse(%q) funcName = %q, want %q", tt.input, fn.Name, tt.funcName)
+		}
+		if len(fn.Args) != tt.numArgs {
+			t.Errorf("Parse(%q) args = %d, want %d", tt.input, len(fn.Args), tt.numArgs)
+		}
+		if tt.isStar {
+			if _, ok := fn.Args[0].(*StarExpr); !ok {
+				t.Errorf("Parse(%q) expected StarExpr arg, got %T", tt.input, fn.Args[0])
+			}
+		}
+	}
+}
+
 func TestParseError(t *testing.T) {
 	tests := []string{
 		"INVALID QUERY",

@@ -220,6 +220,11 @@ func (vm *VM) execSelect(stmt *compiler.SelectStatement) (*Result, error) {
 
 	schema := table.Schema
 
+	// Check if this is an aggregate query
+	if hasAggregate(stmt.Columns) {
+		return vm.execSelectAggregate(table, stmt)
+	}
+
 	// Determine output columns
 	outputCols, colIndices, err := resolveSelectColumns(schema, stmt.Columns)
 	if err != nil {
@@ -317,6 +322,140 @@ func (vm *VM) execSelect(stmt *compiler.SelectStatement) (*Result, error) {
 	}
 
 	return result, nil
+}
+
+// hasAggregate checks if any of the select columns contain aggregate functions.
+func hasAggregate(columns []compiler.Expression) bool {
+	for _, col := range columns {
+		if _, ok := col.(*compiler.FunctionCallExpr); ok {
+			return true
+		}
+	}
+	return false
+}
+
+// execSelectAggregate handles SELECT with aggregate functions (COUNT, MIN, MAX).
+func (vm *VM) execSelectAggregate(table *storage.Table, stmt *compiler.SelectStatement) (*Result, error) {
+	schema := table.Schema
+
+	// Scan all rows and apply WHERE filter
+	allRows, err := table.ScanRows()
+	if err != nil {
+		return nil, fmt.Errorf("scan: %w", err)
+	}
+
+	var matchedRows []*storage.Row
+	for _, row := range allRows {
+		if stmt.Where != nil {
+			match, err := evalWhere(schema, row, stmt.Where)
+			if err != nil {
+				return nil, err
+			}
+			if !match {
+				continue
+			}
+		}
+		matchedRows = append(matchedRows, row)
+	}
+
+	// Compute each aggregate column
+	var colNames []string
+	var values []string
+
+	for _, col := range stmt.Columns {
+		fn, ok := col.(*compiler.FunctionCallExpr)
+		if !ok {
+			return nil, fmt.Errorf("mixed aggregate and non-aggregate columns are not supported")
+		}
+
+		funcName := strings.ToUpper(fn.Name)
+
+		switch funcName {
+		case "COUNT":
+			colNames = append(colNames, fmt.Sprintf("COUNT(%s)", formatFuncArgs(fn.Args)))
+			values = append(values, strconv.Itoa(len(matchedRows)))
+
+		case "MIN":
+			if len(fn.Args) != 1 {
+				return nil, fmt.Errorf("MIN requires exactly 1 argument")
+			}
+			colIdx, err := resolveAggColumn(schema, fn.Args[0])
+			if err != nil {
+				return nil, err
+			}
+			colNames = append(colNames, fmt.Sprintf("MIN(%s)", schema.Columns[colIdx].Name))
+			val, err := computeMinMax(matchedRows, colIdx, false)
+			if err != nil {
+				return nil, err
+			}
+			values = append(values, val)
+
+		case "MAX":
+			if len(fn.Args) != 1 {
+				return nil, fmt.Errorf("MAX requires exactly 1 argument")
+			}
+			colIdx, err := resolveAggColumn(schema, fn.Args[0])
+			if err != nil {
+				return nil, err
+			}
+			colNames = append(colNames, fmt.Sprintf("MAX(%s)", schema.Columns[colIdx].Name))
+			val, err := computeMinMax(matchedRows, colIdx, true)
+			if err != nil {
+				return nil, err
+			}
+			values = append(values, val)
+
+		default:
+			return nil, fmt.Errorf("unknown aggregate function: %s", funcName)
+		}
+	}
+
+	return &Result{
+		Columns: colNames,
+		Rows:    [][]string{values},
+	}, nil
+}
+
+func formatFuncArgs(args []compiler.Expression) string {
+	if len(args) == 1 {
+		if _, ok := args[0].(*compiler.StarExpr); ok {
+			return "*"
+		}
+		if ident, ok := args[0].(*compiler.IdentExpr); ok {
+			return ident.Name
+		}
+	}
+	return "..."
+}
+
+func resolveAggColumn(schema *storage.Schema, expr compiler.Expression) (int, error) {
+	ident, ok := expr.(*compiler.IdentExpr)
+	if !ok {
+		return -1, fmt.Errorf("aggregate function argument must be a column name")
+	}
+	idx := findColumn(schema, ident.Name)
+	if idx < 0 {
+		return -1, fmt.Errorf("unknown column %q", ident.Name)
+	}
+	return idx, nil
+}
+
+func computeMinMax(rows []*storage.Row, colIdx int, isMax bool) (string, error) {
+	if len(rows) == 0 {
+		return "", nil
+	}
+
+	best := rows[0].Values[colIdx]
+	for _, row := range rows[1:] {
+		cmp, err := compareValues(row.Values[colIdx], best)
+		if err != nil {
+			return "", err
+		}
+		if (isMax && cmp > 0) || (!isMax && cmp < 0) {
+			best = row.Values[colIdx]
+		}
+	}
+	return formatValue(best), nil
 }
 
 func sortRows(schema *storage.Schema, rows []*storage.Row, orderBy []compiler.OrderByClause) error {

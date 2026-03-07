@@ -535,6 +535,35 @@ func TestCompareOrderByMultipleColumns(t *testing.T) {
 	selectAndCompare(t, v, db, "SELECT * FROM items ORDER BY category DESC, name")
 }
 
+func TestCompareCountStar(t *testing.T) {
+	v, db := newTestEnv(t)
+
+	execBoth(t, v, db, "CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT, age INTEGER)")
+	execBoth(t, v, db, "INSERT INTO users (id, name, age) VALUES (1, 'Alice', 30)")
+	execBoth(t, v, db, "INSERT INTO users (id, name, age) VALUES (2, 'Bob', 25)")
+	execBoth(t, v, db, "INSERT INTO users (id, name, age) VALUES (3, 'Charlie', 35)")
+
+	selectAndCompare(t, v, db, "SELECT COUNT(*) FROM users")
+	selectAndCompare(t, v, db, "SELECT COUNT(*) FROM users WHERE age > 28")
+	selectAndCompare(t, v, db, "SELECT COUNT(*) FROM users WHERE age > 100")
+}
+
+func TestCompareMinMax(t *testing.T) {
+	v, db := newTestEnv(t)
+
+	execBoth(t, v, db, "CREATE TABLE scores (id INTEGER PRIMARY KEY, name TEXT, score INTEGER)")
+	execBoth(t, v, db, "INSERT INTO scores (id, name, score) VALUES (1, 'Alice', 85)")
+	execBoth(t, v, db, "INSERT INTO scores (id, name, score) VALUES (2, 'Bob', 92)")
+	execBoth(t, v, db, "INSERT INTO scores (id, name, score) VALUES (3, 'Charlie', 78)")
+
+	selectAndCompare(t, v, db, "SELECT MIN(score) FROM scores")
+	selectAndCompare(t, v, db, "SELECT MAX(score) FROM scores")
+	selectAndCompare(t, v, db, "SELECT MIN(score) FROM scores WHERE score > 80")
+	selectAndCompare(t, v, db, "SELECT MAX(score) FROM scores WHERE score < 90")
+	selectAndCompare(t, v, db, "SELECT MIN(name) FROM scores")
+	selectAndCompare(t, v, db, "SELECT MAX(name) FROM scores")
+}
+
 func TestCompareTransactionCommit(t *testing.T) {
 	v, db := newTestEnv(t)
 

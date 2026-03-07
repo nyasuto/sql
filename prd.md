@@ -91,7 +91,7 @@ Go言語を用いてゼロからSQLiteライクなデータベースエンジン
   - Step 3: `internal/vm/vm.go` の `execSelect` に `extractPrimaryKeyRange` を追加。WHERE句がプライマリキー範囲条件の場合 `ScanRowsInRange` に切り替え。
   - Step 4: `make benchmark` で範囲フィルタの改善を計測し、`docs/benchmark_report.md` を更新。
 
-- [ ] **Task 16: COUNT / MIN / MAX 集約関数の実装**
+- [x] **Task 16: COUNT / MIN / MAX 集約関数の実装**
   - Step 1: `internal/compiler/ast.go` に `FunctionCallExpr` を追加。`parsePrimaryExpression` で `ident(` パターンを検出。パーサーテスト追加。
   - Step 2: VMに集約処理を追加。COUNT(*) は行数、MIN/MAX はフルスキャンで計算。VMテスト追加。
   - Step 3: 本家SQLiteとの比較テスト（`TestCompareCountStar`, `TestCompareMinMax`）を追加。

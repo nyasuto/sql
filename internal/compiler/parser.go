@@ -377,7 +377,11 @@ func (p *Parser) parseComparison() (Expression, error) {
 func (p *Parser) parsePrimaryExpression() (Expression, error) {
 	switch p.current.Type {
 	case TokenIdent:
-		expr := &IdentExpr{Name: p.current.Literal}
+		name := p.current.Literal
+		if p.peek.Type == TokenLParen {
+			return p.parseFunctionCall(name)
+		}
+		expr := &IdentExpr{Name: name}
 		p.nextToken()
 		return expr, nil
 	case TokenInteger:
@@ -395,6 +399,32 @@ func (p *Parser) parsePrimaryExpression() (Expression, error) {
 	default:
 		return nil, fmt.Errorf("unexpected token in expression: %q", p.current.Literal)
 	}
+}
+
+func (p *Parser) parseFunctionCall(name string) (Expression, error) {
+	p.nextToken() // skip function name
+	p.nextToken() // skip '('
+
+	var args []Expression
+	if p.current.Type != TokenRParen {
+		for {
+			arg, err := p.parsePrimaryExpression()
+			if err != nil {
+				return nil, err
+			}
+			args = append(args, arg)
+			if p.current.Type != TokenComma {
+				break
+			}
+			p.nextToken() // skip ','
+		}
+	}
+
+	if err := p.expect(TokenRParen); err != nil {
+		return nil, fmt.Errorf("expected ')' after function arguments: %w", err)
+	}
+
+	return &FunctionCallExpr{Name: name, Args: args}, nil
 }
 
 func (p *Parser) parseDelete() (*DeleteStatement, error) {

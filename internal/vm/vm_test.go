@@ -699,6 +699,107 @@ func TestTransactionErrors(t *testing.T) {
 	execSQL(t, v, "ROLLBACK")
 }
 
+func TestCountStar(t *testing.T) {
+	v := newTestVM()
+	execSQL(t, v, "CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT, val INTEGER)")
+	execSQL(t, v, "INSERT INTO t VALUES (1, 'a', 10)")
+	execSQL(t, v, "INSERT INTO t VALUES (2, 'b', 20)")
+	execSQL(t, v, "INSERT INTO t VALUES (3, 'c', 30)")
+
+	result := execSQL(t, v, "SELECT COUNT(*) FROM t")
+	if len(result.Rows) != 1 || result.Rows[0][0] != "3" {
+		t.Errorf("expected COUNT(*)=3, got %v", result.Rows)
+	}
+
+	// COUNT with WHERE
+	result = execSQL(t, v, "SELECT COUNT(*) FROM t WHERE val > 15")
+	if len(result.Rows) != 1 || result.Rows[0][0] != "2" {
+		t.Errorf("expected COUNT(*)=2, got %v", result.Rows)
+	}
+
+	// COUNT with no matches
+	result = execSQL(t, v, "SELECT COUNT(*) FROM t WHERE val > 100")
+	if len(result.Rows) != 1 || result.Rows[0][0] != "0" {
+		t.Errorf("expected COUNT(*)=0, got %v", result.Rows)
+	}
+}
+
+func TestMinMax(t *testing.T) {
+	v := newTestVM()
+	execSQL(t, v, "CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT, val INTEGER)")
+	execSQL(t, v, "INSERT INTO t VALUES (1, 'Charlie', 30)")
+	execSQL(t, v, "INSERT INTO t VALUES (2, 'Alice', 10)")
+	execSQL(t, v, "INSERT INTO t VALUES (3, 'Bob', 20)")
+
+	// MIN integer
+	result := execSQL(t, v, "SELECT MIN(val) FROM t")
+	if len(result.Rows) != 1 || result.Rows[0][0] != "10" {
+		t.Errorf("expected MIN(val)=10, got %v", result.Rows)
+	}
+
+	// MAX integer
+	result = execSQL(t, v, "SELECT MAX(val) FROM t")
+	if len(result.Rows) != 1 || result.Rows[0][0] != "30" {
+		t.Errorf("expected MAX(val)=30, got %v", result.Rows)
+	}
+
+	// MIN string
+	result = execSQL(t, v, "SELECT MIN(name) FROM t")
+	if len(result.Rows) != 1 || result.Rows[0][0] != "Alice" {
+		t.Errorf("expected MIN(name)=Alice, got %v", result.Rows)
+	}
+
+	// MAX string
+	result = execSQL(t, v, "SELECT MAX(name) FROM t")
+	if len(result.Rows) != 1 || result.Rows[0][0] != "Charlie" {
+		t.Errorf("expected MAX(name)=Charlie, got %v", result.Rows)
+	}
+
+	// MIN with WHERE
+	result = execSQL(t, v, "SELECT MIN(val) FROM t WHERE val > 15")
+	if len(result.Rows) != 1 || result.Rows[0][0] != "20" {
+		t.Errorf("expected MIN(val)=20 with WHERE, got %v", result.Rows)
+	}
+}
+
+func TestMultipleAggregates(t *testing.T) {
+	v := newTestVM()
+	execSQL(t, v, "CREATE TABLE t (id INTEGER PRIMARY KEY, val INTEGER)")
+	execSQL(t, v, "INSERT INTO t VALUES (1, 10)")
+	execSQL(t, v, "INSERT INTO t VALUES (2, 20)")
+	execSQL(t, v, "INSERT INTO t VALUES (3, 30)")
+
+	result := execSQL(t, v, "SELECT COUNT(*), MIN(val), MAX(val) FROM t")
+	if len(result.Rows) != 1 {
+		t.Fatalf("expected 1 row, got %d", len(result.Rows))
+	}
+	if result.Rows[0][0] != "3" {
+		t.Errorf("COUNT(*)=%s, want 3", result.Rows[0][0])
+	}
+	if result.Rows[0][1] != "10" {
+		t.Errorf("MIN(val)=%s, want 10", result.Rows[0][1])
+	}
+	if result.Rows[0][2] != "30" {
+		t.Errorf("MAX(val)=%s, want 30", result.Rows[0][2])
+	}
+}
+
+func TestCountEmptyTable(t *testing.T) {
+	v := newTestVM()
+	execSQL(t, v, "CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT)")
+
+	result := execSQL(t, v, "SELECT COUNT(*) FROM t")
+	if len(result.Rows) != 1 || result.Rows[0][0] != "0" {
+		t.Errorf("expected COUNT(*)=0, got %v", result.Rows)
+	}
+
+	// MIN/MAX on empty table should return empty string
+	result = execSQL(t, v, "SELECT MIN(id) FROM t")
+	if len(result.Rows) != 1 || result.Rows[0][0] != "" {
+		t.Errorf("expected MIN(id)=empty, got %v", result.Rows)
+	}
+}
+
 func TestBeginTransactionSyntax(t *testing.T) {
 	v := newTestVM()
 	execSQL(t, v, "CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT)")

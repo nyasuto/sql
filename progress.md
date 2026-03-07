@@ -208,3 +208,19 @@
   - キー検索: 619ns（対SQLite比 約8.9倍速い）
 - `docs/benchmark_report.md` を最新のベンチマーク結果で更新
 - `make quality` 全パス確認済み
+
+### Task 16: COUNT / MIN / MAX 集約関数の実装
+- AST に `FunctionCallExpr` ノードを追加: `ast.go` — 関数名と引数リストを保持
+- `parsePrimaryExpression` を改修: `ident(` パターンを検出して `parseFunctionCall` に分岐
+- `parseFunctionCall` メソッドを追加: `func(arg1, arg2, ...)` 構文の解析、`*` 引数対応
+- VM に集約クエリ処理を追加:
+  - `hasAggregate` 関数: SELECT カラムに `FunctionCallExpr` が含まれるか判定
+  - `execSelectAggregate` メソッド: フルスキャン+WHERE フィルタ後に集約計算
+  - `COUNT(*)`: マッチした行数を返却
+  - `MIN(col)` / `MAX(col)`: フルスキャンで最小値/最大値を計算（INTEGER は数値比較、TEXT は文字列比較）
+  - 複数集約関数の同時使用対応（`SELECT COUNT(*), MIN(val), MAX(val) FROM t`）
+  - 空テーブルでの正しい挙動（COUNT=0、MIN/MAX=空文字列）
+- パーサーテスト追加（4ケース）: `TestParseFunctionCall` — COUNT(*), MIN(col), MAX(col), 小文字関数名
+- VM テスト追加（4テスト）: `TestCountStar`, `TestMinMax`, `TestMultipleAggregates`, `TestCountEmptyTable`
+- 本家SQLite比較テスト追加（2テスト）: `TestCompareCountStar`, `TestCompareMinMax`
+- `make quality` 全パス確認済み

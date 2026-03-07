@@ -114,6 +114,14 @@ type StringLiteral struct {
 
 func (*StringLiteral) exprNode() {}
 
+// FunctionCallExpr represents a function call (e.g., COUNT(*), MIN(col)).
+type FunctionCallExpr struct {
+	Name string
+	Args []Expression
+}
+
+func (*FunctionCallExpr) exprNode() {}
+
 // BinaryExpr represents a binary expression (e.g., a = 1, a AND b).
 type BinaryExpr struct {
 	Left  Expression
