@@ -64,3 +64,16 @@
 - `make test-compare` ターゲットをMakefileに追加
 - README.mdに `make test-compare` の使い方を追記
 - `make quality` 全パス確認済み
+
+### Task 5: パフォーマンス・ベンチマークの実行と計測
+- ベンチマークテストを `internal/testutil/benchmark_test.go` に実装: 自作エンジンと本家SQLiteの性能比較
+- INSERT ベンチマーク:
+  - `BenchmarkOurs_Insert10000` / `BenchmarkSQLite_Insert10000`: 1万件連続INSERT速度比較
+  - `BenchmarkOurs_Insert100000` / `BenchmarkSQLite_Insert100000`: 10万件連続INSERT速度比較（自作エンジンはinternal node split未実装のため約4万件で上限に到達、Skipで対応）
+- SELECT ベンチマーク:
+  - `BenchmarkOurs_SelectByKey` / `BenchmarkSQLite_SelectByKey`: プライマリキーによるポイントクエリ速度比較
+  - `BenchmarkOurs_SelectFullScan` / `BenchmarkSQLite_SelectFullScan`: 1万件フルスキャン速度比較
+  - `BenchmarkOurs_SelectRange` / `BenchmarkSQLite_SelectRange`: 範囲フィルタ付きSELECT速度比較
+- 全ベンチマークで `-benchmem` によるメモリ使用量（allocs/op, B/op）を計測
+- `make benchmark` ターゲットを更新（タイムアウト延長、testutil パッケージ限定実行）
+- `make quality` 全パス確認済み

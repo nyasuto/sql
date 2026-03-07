@@ -32,7 +32,7 @@ make test
 # 本家SQLiteとの出力比較テスト
 make test-compare
 
-# ベンチマーク
+# ベンチマーク（自作エンジン vs 本家SQLite 性能比較）
 make benchmark
 
 # 品質チェック（テスト + フォーマット + lint）

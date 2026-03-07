@@ -10,7 +10,7 @@ test-compare:
 	go test -v -run TestCompare ./internal/testutil/
 
 benchmark:
-	go test -bench=. -benchmem ./...
+	go test -bench=. -benchmem -timeout 30m ./internal/testutil/
 
 quality: test fmt lint
 
