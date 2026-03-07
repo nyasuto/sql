@@ -77,3 +77,9 @@
 - 全ベンチマークで `-benchmem` によるメモリ使用量（allocs/op, B/op）を計測
 - `make benchmark` ターゲットを更新（タイムアウト延長、testutil パッケージ限定実行）
 - `make quality` 全パス確認済み
+
+### Task 6: 技術ドキュメントと検証レポートの生成（docs/）
+- `docs/architecture.md` 作成: 全体アーキテクチャ図（REPL → Compiler → VM → Storage）、各コンポーネント（Lexer, Parser, AST, VM, Pager, Table, B-Tree）の役割と詳細解説、制約・未実装機能の一覧
+- `docs/file_format.md` 作成: ページ構造（4096B固定長）、ノード共通ヘッダ（9B）、Leaf Nodeレイアウト（ヘッダ13B + 可変長セル）、Internal Nodeレイアウト（ヘッダ13B + 固定長8Bセル）、行データシリアライズ形式（INTEGER 4B / TEXT 2B+N）、B-Tree操作（挿入・検索・フルスキャン）のアルゴリズム解説
+- `docs/benchmark_report.md` 作成: Apple M4 Pro環境でのベンチマーク結果を表形式で整理、INSERT（自作: 166ms vs SQLite: 13ms、約12.7倍差）、SELECT（フルスキャンは自作が約2.6倍速、キー検索は約217倍遅い）、ボトルネック分析（セルオフセット線形走査、メモリアロケーション、Leaf分割の非効率性、フルスキャンベースのSELECT、Internal Node分割未実装）
+- `make quality` 全パス確認済み
