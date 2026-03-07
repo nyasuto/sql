@@ -14,3 +14,12 @@ Go言語の標準的なプロジェクトレイアウト（Standard Go Project L
 - 人間の開発者が読むための `README.md` を常に最新状態に保つこと。
 - アーキテクチャの変更や新しいコマンドを追加した際は、作業の最後に必ず `README.md` に使い方や仕様を追記すること。
 - 専門的なドキュメントは docs/以下に追加する
+
+## 4. 次回の自分への注意書き（サイン）
+
+### B-Tree ノード再初期化時のポインタ保存
+`InitLeafNode` / `InitInternalNode` は親ポインタ（ParentPage）を 0 にリセットする。
+ノードを再初期化する前に必ず `GetParentPage` で保存し、再初期化後に `SetParentPage` で復元すること。
+同様に、Leaf Node の `nextLeaf` ポインタも `InitLeafNode` で NoPage にリセットされるため、保存が必要。
+この問題は root の直接の子ノードでは顕在化しない（parent が元々 0 のため）が、
+Internal Node 分割後の深い階層で致命的なバグになる。
