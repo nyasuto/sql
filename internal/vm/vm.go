@@ -240,6 +240,44 @@ func (vm *VM) execSelect(stmt *compiler.SelectStatement) (*Result, error) {
 		return &Result{Columns: outputCols, Rows: [][]string{outRow}}, nil
 	}
 
+	// Try primary key range scan optimization
+	if minKey, maxKey, remaining, ok := extractPrimaryKeyRange(schema, stmt.Where); ok {
+		rangeRows, err := table.ScanRowsInRange(minKey, maxKey)
+		if err != nil {
+			return nil, fmt.Errorf("range scan: %w", err)
+		}
+
+		var matchedRows []*storage.Row
+		for _, row := range rangeRows {
+			if remaining != nil {
+				match, err := evalWhere(schema, row, remaining)
+				if err != nil {
+					return nil, err
+				}
+				if !match {
+					continue
+				}
+			}
+			matchedRows = append(matchedRows, row)
+		}
+
+		if len(stmt.OrderBy) > 0 {
+			if err := sortRows(schema, matchedRows, stmt.OrderBy); err != nil {
+				return nil, err
+			}
+		}
+
+		result := &Result{Columns: outputCols}
+		for _, row := range matchedRows {
+			outRow := make([]string, len(colIndices))
+			for i, idx := range colIndices {
+				outRow[i] = formatValue(row.Values[idx])
+			}
+			result.Rows = append(result.Rows, outRow)
+		}
+		return result, nil
+	}
+
 	// Scan all rows
 	allRows, err := table.ScanRows()
 	if err != nil {
@@ -357,6 +395,136 @@ func matchPKEquality(pkColName string, colExpr, valExpr compiler.Expression) (ui
 		return 0, false
 	}
 	return uint32(n), true
+}
+
+// extractPrimaryKeyRange detects WHERE clauses that contain range conditions
+// on the primary key (e.g., "id >= 10 AND id <= 20"). Returns (minKey, maxKey,
+// remaining WHERE clause, true) if optimizable. The remaining clause contains
+// any non-PK conditions that still need to be evaluated.
+func extractPrimaryKeyRange(schema *storage.Schema, where compiler.Expression) (uint32, uint32, compiler.Expression, bool) {
+	if schema.PrimaryKey < 0 || where == nil {
+		return 0, 0, nil, false
+	}
+
+	pkColName := strings.ToLower(schema.Columns[schema.PrimaryKey].Name)
+
+	var minKey *uint32
+	var maxKey *uint32
+	var remaining []compiler.Expression
+
+	// Collect conditions from top-level AND chain
+	conditions := flattenAnd(where)
+
+	for _, cond := range conditions {
+		bin, ok := cond.(*compiler.BinaryExpr)
+		if !ok {
+			remaining = append(remaining, cond)
+			continue
+		}
+
+		if key, bound := matchPKBound(pkColName, bin); bound != "" {
+			switch bound {
+			case "min":
+				if minKey == nil || key > *minKey {
+					minKey = &key
+				}
+			case "max":
+				if maxKey == nil || key < *maxKey {
+					maxKey = &key
+				}
+			}
+		} else {
+			remaining = append(remaining, cond)
+		}
+	}
+
+	if minKey == nil || maxKey == nil {
+		return 0, 0, nil, false
+	}
+	if *minKey > *maxKey {
+		return 0, 0, nil, false
+	}
+
+	var remainExpr compiler.Expression
+	for _, r := range remaining {
+		if remainExpr == nil {
+			remainExpr = r
+		} else {
+			remainExpr = &compiler.BinaryExpr{Left: remainExpr, Op: compiler.TokenAnd, Right: r}
+		}
+	}
+
+	return *minKey, *maxKey, remainExpr, true
+}
+
+// flattenAnd extracts all conditions from a top-level AND chain.
+func flattenAnd(expr compiler.Expression) []compiler.Expression {
+	bin, ok := expr.(*compiler.BinaryExpr)
+	if !ok || bin.Op != compiler.TokenAnd {
+		return []compiler.Expression{expr}
+	}
+	return append(flattenAnd(bin.Left), flattenAnd(bin.Right)...)
+}
+
+// matchPKBound checks if a binary expression is a bound condition on the primary key.
+// Returns the key value and "min" for >= / >, "max" for <= / <, or "" if not a PK bound.
+func matchPKBound(pkColName string, bin *compiler.BinaryExpr) (uint32, string) {
+	// Check "col op lit"
+	if key, bound := matchPKBoundDir(pkColName, bin.Left, bin.Right, bin.Op); bound != "" {
+		return key, bound
+	}
+	// Check "lit op col" (reversed)
+	if key, bound := matchPKBoundDir(pkColName, bin.Right, bin.Left, flipOp(bin.Op)); bound != "" {
+		return key, bound
+	}
+	return 0, ""
+}
+
+func matchPKBoundDir(pkColName string, colExpr, valExpr compiler.Expression, op compiler.TokenType) (uint32, string) {
+	ident, ok := colExpr.(*compiler.IdentExpr)
+	if !ok || strings.ToLower(ident.Name) != pkColName {
+		return 0, ""
+	}
+	lit, ok := valExpr.(*compiler.IntegerLiteral)
+	if !ok {
+		return 0, ""
+	}
+	n, err := strconv.ParseInt(lit.Value, 10, 32)
+	if err != nil || n < 0 {
+		return 0, ""
+	}
+	key := uint32(n)
+
+	switch op {
+	case compiler.TokenGTEq: // col >= val → min bound
+		return key, "min"
+	case compiler.TokenGT: // col > val → min bound (val+1)
+		return key + 1, "min"
+	case compiler.TokenLTEq: // col <= val → max bound
+		return key, "max"
+	case compiler.TokenLT: // col < val → max bound (val-1)
+		if key == 0 {
+			return 0, ""
+		}
+		return key - 1, "max"
+	default:
+		return 0, ""
+	}
+}
+
+func flipOp(op compiler.TokenType) compiler.TokenType {
+	switch op {
+	case compiler.TokenGT:
+		return compiler.TokenLT
+	case compiler.TokenGTEq:
+		return compiler.TokenLTEq
+	case compiler.TokenLT:
+		return compiler.TokenGT
+	case compiler.TokenLTEq:
+		return compiler.TokenGTEq
+	default:
+		return op
+	}
 }
 
 func resolveSelectColumns(schema *storage.Schema, exprs []compiler.Expression) ([]string, []int, error) {

@@ -85,7 +85,7 @@ Go言語を用いてゼロからSQLiteライクなデータベースエンジン
 
 ### Phase 6: 範囲スキャン最適化・SQL機能拡充
 
-- [ ] **Task 15: B-Tree 範囲スキャンの実装**
+- [x] **Task 15: B-Tree 範囲スキャンの実装**
   - Step 1: `internal/storage/btree_test.go` に `ScanRowsInRange(minKey, maxKey)` のテストを追加（範囲内行の返却、境界値、0件、全件）。
   - Step 2: `internal/storage/table.go` に `ScanRowsInRange` を実装。`findLeaf(minKey)` でスキャン開始Leafを特定し、key > maxKey で打ち切り。
   - Step 3: `internal/vm/vm.go` の `execSelect` に `extractPrimaryKeyRange` を追加。WHERE句がプライマリキー範囲条件の場合 `ScanRowsInRange` に切り替え。

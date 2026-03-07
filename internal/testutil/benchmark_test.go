@@ -211,7 +211,54 @@ func BenchmarkSQLite_SelectFullScan(b *testing.B) {
 	}
 }
 
-// --- SELECT with Range Filter Benchmarks ---
+// --- SELECT with PK Range Scan Benchmarks ---
+
+func BenchmarkOurs_SelectPKRange(b *testing.B) {
+	v := setupOurEngine(b)
+	for i := 1; i <= 10000; i++ {
+		execOurStmt(b, v, fmt.Sprintf("INSERT INTO bench (id, name, value) VALUES (%d, 'user%d', %d)", i, i, i*10))
+	}
+
+	b.ResetTimer()
+	for n := 0; n < b.N; n++ {
+		execOurStmt(b, v, "SELECT * FROM bench WHERE id >= 4000 AND id <= 6000")
+	}
+}
+
+func BenchmarkSQLite_SelectPKRange(b *testing.B) {
+	db := setupSQLiteEngine(b)
+	tx, err := db.Begin()
+	if err != nil {
+		b.Fatal(err)
+	}
+	for i := 1; i <= 10000; i++ {
+		_, err := tx.Exec(fmt.Sprintf("INSERT INTO bench (id, name, value) VALUES (%d, 'user%d', %d)", i, i, i*10))
+		if err != nil {
+			b.Fatal(err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		b.Fatal(err)
+	}
+
+	b.ResetTimer()
+	for n := 0; n < b.N; n++ {
+		rows, err := db.Query("SELECT * FROM bench WHERE id >= 4000 AND id <= 6000")
+		if err != nil {
+			b.Fatal(err)
+		}
+		for rows.Next() {
+			var id, value int
+			var name string
+			if err := rows.Scan(&id, &name, &value); err != nil {
+				b.Fatal(err)
+			}
+		}
+		_ = rows.Close()
+	}
+}
+
+// --- SELECT with Non-PK Range Filter Benchmarks ---
 
 func BenchmarkOurs_SelectRange(b *testing.B) {
 	v := setupOurEngine(b)

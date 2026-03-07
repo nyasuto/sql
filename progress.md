@@ -194,3 +194,17 @@
 - WAL/Pager テスト追加（5テスト）: `TestWALCreateAndRecover`, `TestWALCommittedIsIgnored`, `TestPagerTransactionCommit`, `TestPagerTransactionRollback`, `TestMemoryPagerTransaction`
 - 本家SQLite比較テスト追加（3テスト）: `TestCompareTransactionCommit`, `TestCompareTransactionRollback`, `TestCompareTransactionRollbackUpdate`
 - `make quality` 全パス確認済み
+
+### Task 15: B-Tree 範囲スキャンの実装
+- `internal/storage/table.go` に `ScanRowsInRange(minKey, maxKey)` を実装: `findLeaf(minKey)` でスキャン開始Leafを特定し、next-leafポインタで走査、`key > maxKey` で早期打ち切り
+- `internal/vm/vm.go` に `extractPrimaryKeyRange` を実装: WHERE句のANDチェーンからプライマリキーの範囲条件（`>=`, `>`, `<=`, `<`）を検出
+  - `flattenAnd` でトップレベルのAND条件を展開
+  - `matchPKBound` / `matchPKBoundDir` / `flipOp` でPKバウンドを検出（`col op lit` と `lit op col` の両方向対応）
+  - 非PK条件は `remaining` として保持し、範囲スキャン後にWHERE評価
+- B-Tree テスト追加（5サブテスト）: `TestScanRowsInRange` — 範囲内行の返却、境界値（1件）、0件（範囲外）、全件、ソート順の検証
+- ベンチマーク追加: `BenchmarkOurs_SelectPKRange` / `BenchmarkSQLite_SelectPKRange` — PK範囲スキャン性能比較
+- ベンチマーク結果:
+  - PK範囲スキャン: 233μs（フルスキャン1.25msの約5.3倍高速化）、対SQLite比 約3.6倍速い
+  - キー検索: 619ns（対SQLite比 約8.9倍速い）
+- `docs/benchmark_report.md` を最新のベンチマーク結果で更新
+- `make quality` 全パス確認済み

@@ -325,6 +325,99 @@ func TestBTreeInternalNodeSplit(t *testing.T) {
 	}
 }
 
+func TestScanRowsInRange(t *testing.T) {
+	pager := NewMemoryPager()
+	schema := &Schema{
+		TableName:  "items",
+		PrimaryKey: 0,
+		Columns: []ColumnSchema{
+			{Name: "id", Type: ColumnTypeInt},
+			{Name: "name", Type: ColumnTypeText},
+		},
+	}
+
+	table, err := InitTable(schema, pager, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Insert 500 rows (triggers leaf splits)
+	for i := 1; i <= 500; i++ {
+		row := &Row{
+			Values: []Value{
+				{Type: ColumnTypeInt, IntVal: int32(i)},
+				{Type: ColumnTypeText, StrVal: fmt.Sprintf("item-%d", i)},
+			},
+		}
+		if err := table.InsertRow(row); err != nil {
+			t.Fatalf("InsertRow %d: %v", i, err)
+		}
+	}
+
+	t.Run("range within data", func(t *testing.T) {
+		rows, err := table.ScanRowsInRange(100, 200)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(rows) != 101 {
+			t.Fatalf("expected 101 rows, got %d", len(rows))
+		}
+		// Verify boundaries
+		if rows[0].Values[0].IntVal != 100 {
+			t.Errorf("first row: expected id 100, got %d", rows[0].Values[0].IntVal)
+		}
+		if rows[100].Values[0].IntVal != 200 {
+			t.Errorf("last row: expected id 200, got %d", rows[100].Values[0].IntVal)
+		}
+	})
+
+	t.Run("boundary values", func(t *testing.T) {
+		rows, err := table.ScanRowsInRange(1, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(rows) != 1 {
+			t.Fatalf("expected 1 row, got %d", len(rows))
+		}
+		if rows[0].Values[0].IntVal != 1 {
+			t.Errorf("expected id 1, got %d", rows[0].Values[0].IntVal)
+		}
+	})
+
+	t.Run("empty result", func(t *testing.T) {
+		rows, err := table.ScanRowsInRange(600, 700)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(rows) != 0 {
+			t.Fatalf("expected 0 rows, got %d", len(rows))
+		}
+	})
+
+	t.Run("all rows", func(t *testing.T) {
+		rows, err := table.ScanRowsInRange(1, 500)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(rows) != 500 {
+			t.Fatalf("expected 500 rows, got %d", len(rows))
+		}
+	})
+
+	t.Run("sorted order", func(t *testing.T) {
+		rows, err := table.ScanRowsInRange(50, 60)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i, row := range rows {
+			expected := int32(50 + i)
+			if row.Values[0].IntVal != expected {
+				t.Errorf("row %d: expected id %d, got %d", i, expected, row.Values[0].IntVal)
+			}
+		}
+	})
+}
+
 func TestGetMaxKey(t *testing.T) {
 	page := make([]byte, PageSize)
 	InitLeafNode(page)

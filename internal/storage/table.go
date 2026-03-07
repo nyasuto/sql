@@ -535,6 +535,45 @@ func (t *Table) ScanRows() ([]*Row, error) {
 	return rows, nil
 }
 
+// ScanRowsInRange returns all rows with keys in [minKey, maxKey] (inclusive).
+// Uses findLeaf to locate the starting leaf, then scans forward via next-leaf pointers.
+func (t *Table) ScanRowsInRange(minKey, maxKey uint32) ([]*Row, error) {
+	var rows []*Row
+
+	// Find the leaf that would contain minKey
+	pageNum := t.findLeaf(minKey)
+
+	for pageNum != NoPage {
+		page, err := t.Pager.GetPage(pageNum)
+		if err != nil {
+			return nil, err
+		}
+
+		numCells := GetNumCells(page)
+		offsets := LeafCellOffsets(page, numCells)
+
+		for i := uint32(0); i < numCells; i++ {
+			cellKey := ReadUint32(page, offsets[i])
+			if cellKey > maxKey {
+				return rows, nil
+			}
+			if cellKey >= minKey {
+				rs := int(ReadUint16(page, offsets[i]+4))
+				rowData := page[offsets[i]+6 : offsets[i]+6+rs]
+				row, _, err := DeserializeRow(t.Schema, rowData)
+				if err != nil {
+					return nil, fmt.Errorf("deserialize row on page %d cell %d: %w", pageNum, i, err)
+				}
+				rows = append(rows, row)
+			}
+		}
+
+		pageNum = GetLeafNextLeaf(page)
+	}
+
+	return rows, nil
+}
+
 // FindRowByKey searches for a row with the given key using B-Tree traversal.
 // Uses a single linear walk with early exit (no allocation).
 func (t *Table) FindRowByKey(key uint32) (*Row, error) {
