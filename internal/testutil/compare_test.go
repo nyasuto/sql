@@ -90,7 +90,10 @@ func compareResults(t *testing.T, label string, ours *vm.Result, sqliteRows [][]
 // newTestEnv creates both our VM and a SQLite connection for comparison testing.
 func newTestEnv(t *testing.T) (*vm.VM, *sql.DB) {
 	t.Helper()
-	v := vm.New(storage.NewMemoryPager())
+	v, err := vm.New(storage.NewMemoryPager())
+	if err != nil {
+		t.Fatalf("create VM: %v", err)
+	}
 
 	dbPath := t.TempDir() + "/compare.db"
 	db, err := sql.Open("sqlite3", dbPath)

@@ -29,7 +29,11 @@ func main() {
 		pager = storage.NewMemoryPager()
 	}
 
-	engine := vm.New(pager)
+	engine, err := vm.New(pager)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Error initializing database: %v\n", err)
+		os.Exit(1)
+	}
 	scanner := bufio.NewScanner(os.Stdin)
 
 	for {

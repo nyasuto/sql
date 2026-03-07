@@ -14,7 +14,10 @@ import (
 // setupOurEngine creates our VM with a table ready for benchmarks.
 func setupOurEngine(b *testing.B) *vm.VM {
 	b.Helper()
-	v := vm.New(storage.NewMemoryPager())
+	v, err := vm.New(storage.NewMemoryPager())
+	if err != nil {
+		b.Fatal(err)
+	}
 	p := compiler.NewParser("CREATE TABLE bench (id INTEGER PRIMARY KEY, name TEXT, value INTEGER)")
 	stmt, err := p.Parse()
 	if err != nil {

@@ -160,3 +160,16 @@
 - VM テスト追加（6テスト）: `TestOrderByAsc`, `TestOrderByDesc`, `TestOrderByMultipleColumns`, `TestOrderByWithWhere`, `TestOrderByPrimaryKeyAsc`, `TestOrderByString`
 - 本家SQLite比較テスト追加（4テスト）: `TestCompareOrderByAsc`, `TestCompareOrderByDesc`, `TestCompareOrderByWithWhere`, `TestCompareOrderByMultipleColumns`
 - `make quality` 全パス確認済み
+
+### Task 13: テーブルカタログの永続化
+- カタログページ（ページ0）のシリアライズ/デシリアライズを `internal/storage/catalog.go` に実装
+  - ページ0にマジックナンバー（0x53514C43）、テーブル数、次ページ番号、テーブルエントリを格納
+  - テーブルエントリ: ルートページ番号、NextRowID、プライマリキーインデックス、カラム定義（名前+型）
+- `VM.New()` を `(*VM, error)` に変更: Pagerに既存ページがある場合、ページ0からカタログを読み込みテーブルマップを復元
+- `loadCatalog()` / `saveCatalog()` メソッドをVMに追加
+- `execCreateTable` にカタログ保存処理を追加: テーブル作成後に自動でページ0に書き出し
+- ページ0をカタログ用に予約: `nextPage` の初期値を1に変更
+- DB再オープン時にスキーマ・データの両方が復元されることを検証
+- VM テスト追加（2テスト）: `TestCatalogPersistence`（3セッションでのデータ永続化確認）、`TestCatalogMultipleTables`（複数テーブルの永続化と重複チェック）
+- `cmd/sqldb/main.go`、比較テスト、ベンチマークの `vm.New` 呼び出しを新シグネチャに対応
+- `make quality` 全パス確認済み

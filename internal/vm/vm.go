@@ -25,12 +25,67 @@ type VM struct {
 }
 
 // New creates a new VM with the given pager.
-func New(pager *storage.Pager) *VM {
-	return &VM{
+// If the pager already has pages, the catalog is loaded from page 0.
+func New(pager *storage.Pager) (*VM, error) {
+	vm := &VM{
 		pager:    pager,
 		tables:   make(map[string]*storage.Table),
-		nextPage: 0,
+		nextPage: 1, // page 0 is reserved for the catalog
 	}
+
+	if pager.NumPages() > 0 {
+		if err := vm.loadCatalog(); err != nil {
+			return nil, fmt.Errorf("load catalog: %w", err)
+		}
+	}
+
+	return vm, nil
+}
+
+// loadCatalog reads the table catalog from page 0 and reconstructs tables.
+func (vm *VM) loadCatalog() error {
+	page, err := vm.pager.GetPage(storage.CatalogPage)
+	if err != nil {
+		return err
+	}
+
+	entries, nextPage, err := storage.DeserializeCatalog(page)
+	if err != nil {
+		return err
+	}
+
+	vm.nextPage = nextPage
+
+	for _, e := range entries {
+		name := strings.ToLower(e.Schema.TableName)
+		vm.tables[name] = &storage.Table{
+			Schema:    e.Schema,
+			Pager:     vm.pager,
+			RootPage:  e.RootPage,
+			NextRowID: e.NextRowID,
+		}
+	}
+
+	return nil
+}
+
+// saveCatalog writes the current table catalog to page 0.
+func (vm *VM) saveCatalog() error {
+	page, err := vm.pager.GetPage(storage.CatalogPage)
+	if err != nil {
+		return err
+	}
+
+	entries := make([]*storage.CatalogEntry, 0, len(vm.tables))
+	for _, table := range vm.tables {
+		entries = append(entries, &storage.CatalogEntry{
+			Schema:    table.Schema,
+			RootPage:  table.RootPage,
+			NextRowID: table.NextRowID,
+		})
+	}
+
+	return storage.SerializeCatalog(page, entries, vm.nextPage)
 }
 
 // Execute runs a SQL statement and returns the result.
@@ -82,6 +137,10 @@ func (vm *VM) execCreateTable(stmt *compiler.CreateTableStatement) (*Result, err
 	}
 
 	vm.tables[name] = table
+
+	if err := vm.saveCatalog(); err != nil {
+		return nil, fmt.Errorf("save catalog: %w", err)
+	}
 
 	return &Result{Message: fmt.Sprintf("Table %q created.", stmt.TableName)}, nil
 }

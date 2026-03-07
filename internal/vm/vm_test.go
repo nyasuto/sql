@@ -9,7 +9,11 @@ import (
 )
 
 func newTestVM() *VM {
-	return New(storage.NewMemoryPager())
+	v, err := New(storage.NewMemoryPager())
+	if err != nil {
+		panic(err)
+	}
+	return v
 }
 
 func execSQL(t *testing.T, vm *VM, sql string) *Result {
@@ -260,6 +264,151 @@ func TestUpdateAll(t *testing.T) {
 
 func itoa(i int) string {
 	return fmt.Sprintf("%d", i)
+}
+
+func TestCatalogPersistence(t *testing.T) {
+	dbPath := t.TempDir() + "/test.db"
+
+	// Session 1: create table and insert data
+	{
+		pager, err := storage.OpenPager(dbPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		v, err := New(pager)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		execSQL(t, v, "CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT, age INTEGER)")
+		execSQL(t, v, "INSERT INTO users VALUES (1, 'Alice', 30)")
+		execSQL(t, v, "INSERT INTO users VALUES (2, 'Bob', 25)")
+		execSQL(t, v, "INSERT INTO users VALUES (3, 'Charlie', 35)")
+
+		if err := pager.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Session 2: reopen and verify data survives
+	{
+		pager, err := storage.OpenPager(dbPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		v, err := New(pager)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		result := execSQL(t, v, "SELECT * FROM users")
+		if len(result.Rows) != 3 {
+			t.Fatalf("expected 3 rows after reopen, got %d", len(result.Rows))
+		}
+		if result.Rows[0][0] != "1" || result.Rows[0][1] != "Alice" {
+			t.Errorf("unexpected row 0: %v", result.Rows[0])
+		}
+		if result.Rows[1][0] != "2" || result.Rows[1][1] != "Bob" {
+			t.Errorf("unexpected row 1: %v", result.Rows[1])
+		}
+		if result.Rows[2][0] != "3" || result.Rows[2][1] != "Charlie" {
+			t.Errorf("unexpected row 2: %v", result.Rows[2])
+		}
+
+		// Insert more data and verify
+		execSQL(t, v, "INSERT INTO users VALUES (4, 'Diana', 28)")
+		result = execSQL(t, v, "SELECT * FROM users WHERE id = 4")
+		if len(result.Rows) != 1 || result.Rows[0][1] != "Diana" {
+			t.Errorf("unexpected result for new insert: %v", result.Rows)
+		}
+
+		if err := pager.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Session 3: verify the new data also persisted
+	{
+		pager, err := storage.OpenPager(dbPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		v, err := New(pager)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		result := execSQL(t, v, "SELECT * FROM users")
+		if len(result.Rows) != 4 {
+			t.Fatalf("expected 4 rows after second reopen, got %d", len(result.Rows))
+		}
+		if result.Rows[3][0] != "4" || result.Rows[3][1] != "Diana" {
+			t.Errorf("unexpected row 3: %v", result.Rows[3])
+		}
+
+		if err := pager.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestCatalogMultipleTables(t *testing.T) {
+	dbPath := t.TempDir() + "/multi.db"
+
+	// Session 1: create two tables
+	{
+		pager, err := storage.OpenPager(dbPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		v, err := New(pager)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		execSQL(t, v, "CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT)")
+		execSQL(t, v, "CREATE TABLE items (id INTEGER PRIMARY KEY, title TEXT, price INTEGER)")
+		execSQL(t, v, "INSERT INTO users VALUES (1, 'Alice')")
+		execSQL(t, v, "INSERT INTO items VALUES (100, 'Widget', 999)")
+
+		if err := pager.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Session 2: verify both tables
+	{
+		pager, err := storage.OpenPager(dbPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		v, err := New(pager)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		users := execSQL(t, v, "SELECT * FROM users")
+		if len(users.Rows) != 1 || users.Rows[0][1] != "Alice" {
+			t.Errorf("unexpected users: %v", users.Rows)
+		}
+
+		items := execSQL(t, v, "SELECT * FROM items")
+		if len(items.Rows) != 1 || items.Rows[0][1] != "Widget" || items.Rows[0][2] != "999" {
+			t.Errorf("unexpected items: %v", items.Rows)
+		}
+
+		// Create table should fail for existing
+		p := compiler.NewParser("CREATE TABLE users (id INTEGER)")
+		stmt, _ := p.Parse()
+		_, err = v.Execute(stmt)
+		if err == nil {
+			t.Fatal("expected error for duplicate table after reopen")
+		}
+
+		if err := pager.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
 }
 
 func TestOrderByAsc(t *testing.T) {
