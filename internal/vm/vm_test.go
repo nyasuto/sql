@@ -1129,3 +1129,61 @@ func TestDropTableMultiple(t *testing.T) {
 		t.Errorf("t2 should be unaffected, got %v", result.Rows)
 	}
 }
+
+func TestLikeBasic(t *testing.T) {
+	v := newTestVM()
+	execSQL(t, v, "CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT)")
+	execSQL(t, v, "INSERT INTO t VALUES (1, 'Alice')")
+	execSQL(t, v, "INSERT INTO t VALUES (2, 'Bob')")
+	execSQL(t, v, "INSERT INTO t VALUES (3, 'Charlie')")
+	execSQL(t, v, "INSERT INTO t VALUES (4, 'alice')")
+
+	// % wildcard - prefix match
+	result := execSQL(t, v, "SELECT name FROM t WHERE name LIKE 'A%'")
+	if len(result.Rows) != 2 {
+		t.Fatalf("expected 2 rows for LIKE 'A%%', got %d: %v", len(result.Rows), result.Rows)
+	}
+
+	// % wildcard - contains
+	result = execSQL(t, v, "SELECT name FROM t WHERE name LIKE '%li%'")
+	if len(result.Rows) != 3 {
+		t.Fatalf("expected 3 rows for LIKE '%%li%%', got %d: %v", len(result.Rows), result.Rows)
+	}
+
+	// _ wildcard - single char
+	result = execSQL(t, v, "SELECT name FROM t WHERE name LIKE 'Bo_'")
+	if len(result.Rows) != 1 || result.Rows[0][0] != "Bob" {
+		t.Errorf("expected Bob for LIKE 'Bo_', got %v", result.Rows)
+	}
+
+	// exact match
+	result = execSQL(t, v, "SELECT name FROM t WHERE name LIKE 'Bob'")
+	if len(result.Rows) != 1 {
+		t.Errorf("expected 1 row for LIKE 'Bob', got %d", len(result.Rows))
+	}
+}
+
+func TestNotLike(t *testing.T) {
+	v := newTestVM()
+	execSQL(t, v, "CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT)")
+	execSQL(t, v, "INSERT INTO t VALUES (1, 'Alice')")
+	execSQL(t, v, "INSERT INTO t VALUES (2, 'Bob')")
+	execSQL(t, v, "INSERT INTO t VALUES (3, 'Charlie')")
+
+	result := execSQL(t, v, "SELECT name FROM t WHERE name NOT LIKE '%li%'")
+	if len(result.Rows) != 1 || result.Rows[0][0] != "Bob" {
+		t.Errorf("expected only Bob for NOT LIKE '%%li%%', got %v", result.Rows)
+	}
+}
+
+func TestLikeWithNull(t *testing.T) {
+	v := newTestVM()
+	execSQL(t, v, "CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT)")
+	execSQL(t, v, "INSERT INTO t VALUES (1, 'Alice')")
+	execSQL(t, v, "INSERT INTO t (id) VALUES (2)")
+
+	result := execSQL(t, v, "SELECT id FROM t WHERE name LIKE '%'")
+	if len(result.Rows) != 1 || result.Rows[0][0] != "1" {
+		t.Errorf("NULL LIKE should be false, got %v", result.Rows)
+	}
+}

@@ -402,6 +402,24 @@ func (p *Parser) parseComparison() (Expression, error) {
 			return nil, err
 		}
 		return &BinaryExpr{Left: left, Op: op, Right: right}, nil
+	case TokenLike:
+		p.nextToken() // skip LIKE
+		pattern, err := p.parsePrimaryExpression()
+		if err != nil {
+			return nil, err
+		}
+		return &LikeExpr{Expr: left, Pattern: pattern, Not: false}, nil
+	case TokenNot:
+		if p.peek.Type == TokenLike {
+			p.nextToken() // skip NOT
+			p.nextToken() // skip LIKE
+			pattern, err := p.parsePrimaryExpression()
+			if err != nil {
+				return nil, err
+			}
+			return &LikeExpr{Expr: left, Pattern: pattern, Not: true}, nil
+		}
+		return left, nil
 	case TokenIs:
 		p.nextToken() // skip IS
 		if p.current.Type == TokenNot {

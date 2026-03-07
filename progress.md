@@ -278,3 +278,19 @@
 - VM テスト追加（3テスト）: `TestDropTable`（基本DROP+エラー確認）、`TestDropTableRecreate`（同名テーブル再作成）、`TestDropTableMultiple`（他テーブルへの影響なし）
 - 本家SQLite比較テスト追加（1テスト）: `TestCompareDropTable` — DROP後のアクセスエラー、同名再作成、別テーブルの独立性
 - `make quality` 全パス確認済み
+
+### Task 21: LIKE 演算子の実装
+- Lexer/Parser に `LIKE` キーワードと `LikeExpr` AST ノードを追加: `token.go`, `ast.go`, `parser.go`
+- `parseComparison` に `LIKE` / `NOT LIKE` 構文の解析を実装
+  - `expr LIKE pattern`: LikeExpr{Not: false}
+  - `expr NOT LIKE pattern`: LikeExpr{Not: true}
+- VM に `matchLike(text, pattern)` を実装: `vm.go`
+  - `%` ワイルドカード: 0文字以上の任意の文字列にマッチ
+  - `_` ワイルドカード: 任意の1文字にマッチ
+  - SQLite互換の大文字小文字非区別マッチング（`strings.ToLower` による正規化）
+  - `matchLikeRec` による再帰的パターンマッチング
+- `evalWhere` に `LikeExpr` ケースを追加: NULL値を含む場合は false を返却（SQL標準準拠）
+- パーサーテスト追加（3ケース）: `TestParseLike` — LIKE、NOT LIKE、AND との組み合わせ
+- VM テスト追加（3テスト）: `TestLikeBasic`（%/_ ワイルドカード、完全一致）、`TestNotLike`、`TestLikeWithNull`
+- 本家SQLite比較テスト追加（1テスト）: `TestCompareLike` — 前方一致、部分一致、後方一致、_ワイルドカード、大文字小文字非区別、NOT LIKE、AND組み合わせ、マッチなし、全マッチ
+- `make quality` 全パス確認済み

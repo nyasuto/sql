@@ -343,6 +343,78 @@ func TestParseDropTable(t *testing.T) {
 	}
 }
 
+func TestParseLike(t *testing.T) {
+	tests := []struct {
+		input string
+		check func(t *testing.T, stmt Statement)
+	}{
+		{
+			"SELECT * FROM t WHERE name LIKE '%foo%'",
+			func(t *testing.T, stmt Statement) {
+				sel := stmt.(*SelectStatement)
+				like, ok := sel.Where.(*LikeExpr)
+				if !ok {
+					t.Fatalf("expected LikeExpr, got %T", sel.Where)
+				}
+				if like.Not {
+					t.Error("expected Not=false")
+				}
+				ident := like.Expr.(*IdentExpr)
+				if ident.Name != "name" {
+					t.Errorf("expected column 'name', got %q", ident.Name)
+				}
+				pat := like.Pattern.(*StringLiteral)
+				if pat.Value != "%foo%" {
+					t.Errorf("expected pattern '%%foo%%', got %q", pat.Value)
+				}
+			},
+		},
+		{
+			"SELECT * FROM t WHERE name NOT LIKE 'test_'",
+			func(t *testing.T, stmt Statement) {
+				sel := stmt.(*SelectStatement)
+				like, ok := sel.Where.(*LikeExpr)
+				if !ok {
+					t.Fatalf("expected LikeExpr, got %T", sel.Where)
+				}
+				if !like.Not {
+					t.Error("expected Not=true")
+				}
+				pat := like.Pattern.(*StringLiteral)
+				if pat.Value != "test_" {
+					t.Errorf("expected pattern 'test_', got %q", pat.Value)
+				}
+			},
+		},
+		{
+			"SELECT * FROM t WHERE id = 1 AND name LIKE 'a%'",
+			func(t *testing.T, stmt Statement) {
+				sel := stmt.(*SelectStatement)
+				bin, ok := sel.Where.(*BinaryExpr)
+				if !ok {
+					t.Fatalf("expected BinaryExpr (AND), got %T", sel.Where)
+				}
+				if bin.Op != TokenAnd {
+					t.Errorf("expected AND, got %d", bin.Op)
+				}
+				if _, ok := bin.Right.(*LikeExpr); !ok {
+					t.Errorf("expected LikeExpr on right, got %T", bin.Right)
+				}
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		p := NewParser(tt.input)
+		stmt, err := p.Parse()
+		if err != nil {
+			t.Errorf("Parse(%q) error: %v", tt.input, err)
+			continue
+		}
+		tt.check(t, stmt)
+	}
+}
+
 func TestParseError(t *testing.T) {
 	tests := []string{
 		"INVALID QUERY",

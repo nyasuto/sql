@@ -142,6 +142,15 @@ type IsNotNullExpr struct {
 
 func (*IsNotNullExpr) exprNode() {}
 
+// LikeExpr represents expr LIKE pattern.
+type LikeExpr struct {
+	Expr    Expression
+	Pattern Expression
+	Not     bool // true for NOT LIKE
+}
+
+func (*LikeExpr) exprNode() {}
+
 // FunctionCallExpr represents a function call (e.g., COUNT(*), MIN(col)).
 type FunctionCallExpr struct {
 	Name string

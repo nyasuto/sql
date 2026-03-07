@@ -771,3 +771,41 @@ func TestCompareDropTable(t *testing.T) {
 	execBoth(t, v, db, "DROP TABLE t1")
 	selectAndCompare(t, v, db, "SELECT * FROM t2")
 }
+
+func TestCompareLike(t *testing.T) {
+	v, err := vm.New(storage.NewMemoryPager())
+	if err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("sqlite3", ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+
+	execBoth(t, v, db, "CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT)")
+	execBoth(t, v, db, "INSERT INTO t VALUES (1, 'Alice')")
+	execBoth(t, v, db, "INSERT INTO t VALUES (2, 'Bob')")
+	execBoth(t, v, db, "INSERT INTO t VALUES (3, 'Charlie')")
+	execBoth(t, v, db, "INSERT INTO t VALUES (4, 'alice')")
+	execBoth(t, v, db, "INSERT INTO t VALUES (5, 'ALICE')")
+
+	// % prefix
+	selectAndCompare(t, v, db, "SELECT * FROM t WHERE name LIKE 'A%'")
+	// % contains
+	selectAndCompare(t, v, db, "SELECT * FROM t WHERE name LIKE '%li%'")
+	// % suffix
+	selectAndCompare(t, v, db, "SELECT * FROM t WHERE name LIKE '%ob'")
+	// _ single char
+	selectAndCompare(t, v, db, "SELECT * FROM t WHERE name LIKE 'Bo_'")
+	// exact match (case-insensitive)
+	selectAndCompare(t, v, db, "SELECT * FROM t WHERE name LIKE 'alice'")
+	// NOT LIKE
+	selectAndCompare(t, v, db, "SELECT * FROM t WHERE name NOT LIKE '%li%'")
+	// Combined with AND
+	selectAndCompare(t, v, db, "SELECT * FROM t WHERE id > 1 AND name LIKE '%li%'")
+	// No match
+	selectAndCompare(t, v, db, "SELECT * FROM t WHERE name LIKE 'xyz%'")
+	// Match all
+	selectAndCompare(t, v, db, "SELECT * FROM t WHERE name LIKE '%'")
+}

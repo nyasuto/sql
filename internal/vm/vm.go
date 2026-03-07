@@ -837,6 +837,34 @@ func evalWhere(schema *storage.Schema, row *storage.Row, expr compiler.Expressio
 		default:
 			return false, fmt.Errorf("unsupported binary operator in WHERE")
 		}
+	case *compiler.LikeExpr:
+		leftVal, err := resolveValue(schema, row, e.Expr)
+		if err != nil {
+			return false, err
+		}
+		patVal, err := resolveValue(schema, row, e.Pattern)
+		if err != nil {
+			return false, err
+		}
+		if leftVal.IsNull || patVal.IsNull {
+			return false, nil
+		}
+		var text, pattern string
+		if leftVal.Type == storage.ColumnTypeText {
+			text = leftVal.StrVal
+		} else {
+			text = fmt.Sprintf("%d", leftVal.IntVal)
+		}
+		if patVal.Type == storage.ColumnTypeText {
+			pattern = patVal.StrVal
+		} else {
+			pattern = fmt.Sprintf("%d", patVal.IntVal)
+		}
+		matched := matchLike(text, pattern)
+		if e.Not {
+			return !matched, nil
+		}
+		return matched, nil
 	case *compiler.IsNullExpr:
 		val, err := resolveValue(schema, row, e.Expr)
 		if err != nil {
@@ -913,6 +941,49 @@ func resolveValue(schema *storage.Schema, row *storage.Row, expr compiler.Expres
 	default:
 		return storage.Value{}, fmt.Errorf("unsupported expression in comparison: %T", expr)
 	}
+}
+
+// matchLike implements SQL LIKE pattern matching.
+// '%' matches zero or more characters, '_' matches exactly one character.
+// SQLite LIKE is case-insensitive for ASCII by default.
+func matchLike(text, pattern string) bool {
+	textLower := strings.ToLower(text)
+	patLower := strings.ToLower(pattern)
+	return matchLikeRec(textLower, patLower)
+}
+
+func matchLikeRec(text, pattern string) bool {
+	for len(pattern) > 0 {
+		switch pattern[0] {
+		case '%':
+			// Skip consecutive '%'
+			for len(pattern) > 0 && pattern[0] == '%' {
+				pattern = pattern[1:]
+			}
+			if len(pattern) == 0 {
+				return true
+			}
+			for i := 0; i <= len(text); i++ {
+				if matchLikeRec(text[i:], pattern) {
+					return true
+				}
+			}
+			return false
+		case '_':
+			if len(text) == 0 {
+				return false
+			}
+			text = text[1:]
+			pattern = pattern[1:]
+		default:
+			if len(text) == 0 || text[0] != pattern[0] {
+				return false
+			}
+			text = text[1:]
+			pattern = pattern[1:]
+		}
+	}
+	return len(text) == 0
 }
 
 func compareValues(a, b storage.Value) (int, error) {

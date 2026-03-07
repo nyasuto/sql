@@ -117,7 +117,7 @@ Go言語を用いてゼロからSQLiteライクなデータベースエンジン
   - Step 2: VMに `execDropTable` を実装（テーブルカタログから除去、`saveCatalog()` で更新）。VMテスト追加。
   - Step 3: 本家SQLiteとの比較テスト（同名テーブル再作成、削除済みテーブルへのアクセスエラー）を追加。
 
-- [ ] **Task 21: LIKE 演算子の実装**
+- [x] **Task 21: LIKE 演算子の実装**
   - Step 1: `TokenLike` を追加。`parseComparison` で `expr LIKE expr` を解析。パーサーテスト追加。
   - Step 2: VMに `matchLike(text, pattern)` を実装（`%` / `_` ワイルドカード対応）。VMテスト追加。
   - Step 3: 本家SQLiteとの比較テスト（`TestCompareLike`）を追加。
