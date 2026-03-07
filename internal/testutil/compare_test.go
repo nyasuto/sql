@@ -534,3 +534,45 @@ func TestCompareOrderByMultipleColumns(t *testing.T) {
 	selectAndCompare(t, v, db, "SELECT * FROM items ORDER BY category, name")
 	selectAndCompare(t, v, db, "SELECT * FROM items ORDER BY category DESC, name")
 }
+
+func TestCompareTransactionCommit(t *testing.T) {
+	v, db := newTestEnv(t)
+
+	execBoth(t, v, db, "CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT)")
+	execBoth(t, v, db, "INSERT INTO t VALUES (1, 'a')")
+
+	execBoth(t, v, db, "BEGIN")
+	execBoth(t, v, db, "INSERT INTO t VALUES (2, 'b')")
+	execBoth(t, v, db, "INSERT INTO t VALUES (3, 'c')")
+	execBoth(t, v, db, "COMMIT")
+
+	selectAndCompare(t, v, db, "SELECT * FROM t")
+}
+
+func TestCompareTransactionRollback(t *testing.T) {
+	v, db := newTestEnv(t)
+
+	execBoth(t, v, db, "CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT)")
+	execBoth(t, v, db, "INSERT INTO t VALUES (1, 'a')")
+	execBoth(t, v, db, "INSERT INTO t VALUES (2, 'b')")
+
+	execBoth(t, v, db, "BEGIN")
+	execBoth(t, v, db, "INSERT INTO t VALUES (3, 'c')")
+	execBoth(t, v, db, "DELETE FROM t WHERE id = 1")
+	execBoth(t, v, db, "ROLLBACK")
+
+	selectAndCompare(t, v, db, "SELECT * FROM t")
+}
+
+func TestCompareTransactionRollbackUpdate(t *testing.T) {
+	v, db := newTestEnv(t)
+
+	execBoth(t, v, db, "CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT)")
+	execBoth(t, v, db, "INSERT INTO t VALUES (1, 'original')")
+
+	execBoth(t, v, db, "BEGIN")
+	execBoth(t, v, db, "UPDATE t SET name = 'modified' WHERE id = 1")
+	execBoth(t, v, db, "ROLLBACK")
+
+	selectAndCompare(t, v, db, "SELECT * FROM t")
+}

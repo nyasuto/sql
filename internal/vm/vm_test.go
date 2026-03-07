@@ -562,3 +562,154 @@ func TestDeleteAll(t *testing.T) {
 		t.Fatalf("expected 0 rows after delete all, got %d", len(sel.Rows))
 	}
 }
+
+// --- Transaction tests ---
+
+func execSQLErr(t *testing.T, vm *VM, sql string) error {
+	t.Helper()
+	p := compiler.NewParser(sql)
+	stmt, err := p.Parse()
+	if err != nil {
+		return err
+	}
+	_, err = vm.Execute(stmt)
+	return err
+}
+
+func TestBeginCommit(t *testing.T) {
+	v := newTestVM()
+	execSQL(t, v, "CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT)")
+	execSQL(t, v, "INSERT INTO t VALUES (1, 'a')")
+
+	execSQL(t, v, "BEGIN")
+	execSQL(t, v, "INSERT INTO t VALUES (2, 'b')")
+	execSQL(t, v, "COMMIT")
+
+	sel := execSQL(t, v, "SELECT * FROM t")
+	if len(sel.Rows) != 2 {
+		t.Fatalf("expected 2 rows after commit, got %d", len(sel.Rows))
+	}
+}
+
+func TestBeginRollbackInsert(t *testing.T) {
+	v := newTestVM()
+	execSQL(t, v, "CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT)")
+	execSQL(t, v, "INSERT INTO t VALUES (1, 'a')")
+
+	execSQL(t, v, "BEGIN")
+	execSQL(t, v, "INSERT INTO t VALUES (2, 'b')")
+	execSQL(t, v, "INSERT INTO t VALUES (3, 'c')")
+
+	// Verify rows exist within transaction
+	sel := execSQL(t, v, "SELECT * FROM t")
+	if len(sel.Rows) != 3 {
+		t.Fatalf("expected 3 rows within tx, got %d", len(sel.Rows))
+	}
+
+	execSQL(t, v, "ROLLBACK")
+
+	// After rollback, only original row should remain
+	sel = execSQL(t, v, "SELECT * FROM t")
+	if len(sel.Rows) != 1 {
+		t.Fatalf("expected 1 row after rollback, got %d", len(sel.Rows))
+	}
+	if sel.Rows[0][0] != "1" || sel.Rows[0][1] != "a" {
+		t.Errorf("unexpected row after rollback: %v", sel.Rows[0])
+	}
+}
+
+func TestRollbackDelete(t *testing.T) {
+	v := newTestVM()
+	execSQL(t, v, "CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT)")
+	execSQL(t, v, "INSERT INTO t VALUES (1, 'a')")
+	execSQL(t, v, "INSERT INTO t VALUES (2, 'b')")
+
+	execSQL(t, v, "BEGIN")
+	execSQL(t, v, "DELETE FROM t WHERE id = 1")
+
+	sel := execSQL(t, v, "SELECT * FROM t")
+	if len(sel.Rows) != 1 {
+		t.Fatalf("expected 1 row within tx, got %d", len(sel.Rows))
+	}
+
+	execSQL(t, v, "ROLLBACK")
+
+	sel = execSQL(t, v, "SELECT * FROM t")
+	if len(sel.Rows) != 2 {
+		t.Fatalf("expected 2 rows after rollback, got %d", len(sel.Rows))
+	}
+}
+
+func TestRollbackUpdate(t *testing.T) {
+	v := newTestVM()
+	execSQL(t, v, "CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT)")
+	execSQL(t, v, "INSERT INTO t VALUES (1, 'a')")
+
+	execSQL(t, v, "BEGIN")
+	execSQL(t, v, "UPDATE t SET name = 'modified' WHERE id = 1")
+
+	sel := execSQL(t, v, "SELECT name FROM t WHERE id = 1")
+	if sel.Rows[0][0] != "modified" {
+		t.Fatalf("expected 'modified' within tx, got %q", sel.Rows[0][0])
+	}
+
+	execSQL(t, v, "ROLLBACK")
+
+	sel = execSQL(t, v, "SELECT name FROM t WHERE id = 1")
+	if sel.Rows[0][0] != "a" {
+		t.Fatalf("expected 'a' after rollback, got %q", sel.Rows[0][0])
+	}
+}
+
+func TestRollbackCreateTable(t *testing.T) {
+	v := newTestVM()
+	execSQL(t, v, "CREATE TABLE t1 (id INTEGER PRIMARY KEY)")
+
+	execSQL(t, v, "BEGIN")
+	execSQL(t, v, "CREATE TABLE t2 (id INTEGER PRIMARY KEY)")
+	execSQL(t, v, "INSERT INTO t2 VALUES (1)")
+	execSQL(t, v, "ROLLBACK")
+
+	// t2 should not exist after rollback
+	err := execSQLErr(t, v, "SELECT * FROM t2")
+	if err == nil {
+		t.Fatal("expected error selecting from rolled-back table t2")
+	}
+}
+
+func TestTransactionErrors(t *testing.T) {
+	v := newTestVM()
+
+	// COMMIT without BEGIN
+	if err := execSQLErr(t, v, "COMMIT"); err == nil {
+		t.Error("expected error on COMMIT without BEGIN")
+	}
+
+	// ROLLBACK without BEGIN
+	if err := execSQLErr(t, v, "ROLLBACK"); err == nil {
+		t.Error("expected error on ROLLBACK without BEGIN")
+	}
+
+	// Nested BEGIN
+	execSQL(t, v, "CREATE TABLE t (id INTEGER PRIMARY KEY)")
+	execSQL(t, v, "BEGIN")
+	if err := execSQLErr(t, v, "BEGIN"); err == nil {
+		t.Error("expected error on nested BEGIN")
+	}
+	execSQL(t, v, "ROLLBACK")
+}
+
+func TestBeginTransactionSyntax(t *testing.T) {
+	v := newTestVM()
+	execSQL(t, v, "CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT)")
+
+	// BEGIN TRANSACTION syntax
+	execSQL(t, v, "BEGIN TRANSACTION")
+	execSQL(t, v, "INSERT INTO t VALUES (1, 'a')")
+	execSQL(t, v, "COMMIT TRANSACTION")
+
+	sel := execSQL(t, v, "SELECT * FROM t")
+	if len(sel.Rows) != 1 {
+		t.Fatalf("expected 1 row, got %d", len(sel.Rows))
+	}
+}

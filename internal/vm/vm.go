@@ -22,6 +22,17 @@ type VM struct {
 	pager    *storage.Pager
 	tables   map[string]*storage.Table
 	nextPage uint32 // next available page number
+
+	// Transaction state
+	inTransaction bool
+	txNextPage    uint32
+	txTableState  map[string]*txTableSnap // nil = table did not exist before tx
+}
+
+// txTableSnap holds a snapshot of a table's metadata for rollback.
+type txTableSnap struct {
+	rootPage  uint32
+	nextRowID uint32
 }
 
 // New creates a new VM with the given pager.
@@ -101,6 +112,12 @@ func (vm *VM) Execute(stmt compiler.Statement) (*Result, error) {
 		return vm.execDelete(s)
 	case *compiler.UpdateStatement:
 		return vm.execUpdate(s)
+	case *compiler.BeginStatement:
+		return vm.execBegin()
+	case *compiler.CommitStatement:
+		return vm.execCommit()
+	case *compiler.RollbackStatement:
+		return vm.execRollback()
 	default:
 		return nil, fmt.Errorf("unsupported statement type: %T", stmt)
 	}
@@ -631,6 +648,69 @@ func (vm *VM) execUpdate(stmt *compiler.UpdateStatement) (*Result, error) {
 	}
 
 	return &Result{Message: fmt.Sprintf("%d row(s) updated.", updated)}, nil
+}
+
+func (vm *VM) execBegin() (*Result, error) {
+	if vm.inTransaction {
+		return nil, fmt.Errorf("cannot start a transaction within a transaction")
+	}
+
+	if err := vm.pager.BeginTransaction(); err != nil {
+		return nil, fmt.Errorf("begin transaction: %w", err)
+	}
+
+	vm.inTransaction = true
+	vm.txNextPage = vm.nextPage
+	vm.txTableState = make(map[string]*txTableSnap)
+	for name, t := range vm.tables {
+		vm.txTableState[name] = &txTableSnap{
+			rootPage:  t.RootPage,
+			nextRowID: t.NextRowID,
+		}
+	}
+
+	return &Result{Message: "Transaction started."}, nil
+}
+
+func (vm *VM) execCommit() (*Result, error) {
+	if !vm.inTransaction {
+		return nil, fmt.Errorf("no transaction in progress")
+	}
+
+	if err := vm.pager.CommitTransaction(); err != nil {
+		return nil, fmt.Errorf("commit: %w", err)
+	}
+
+	vm.inTransaction = false
+	vm.txTableState = nil
+	return &Result{Message: "Transaction committed."}, nil
+}
+
+func (vm *VM) execRollback() (*Result, error) {
+	if !vm.inTransaction {
+		return nil, fmt.Errorf("no transaction in progress")
+	}
+
+	if err := vm.pager.RollbackTransaction(); err != nil {
+		return nil, fmt.Errorf("rollback: %w", err)
+	}
+
+	// Restore VM state
+	vm.nextPage = vm.txNextPage
+
+	// Restore table metadata
+	restoredTables := make(map[string]*storage.Table)
+	for name, snap := range vm.txTableState {
+		t := vm.tables[name]
+		t.RootPage = snap.rootPage
+		t.NextRowID = snap.nextRowID
+		restoredTables[name] = t
+	}
+	vm.tables = restoredTables
+
+	vm.inTransaction = false
+	vm.txTableState = nil
+	return &Result{Message: "Transaction rolled back."}, nil
 }
 
 func formatValue(v storage.Value) string {

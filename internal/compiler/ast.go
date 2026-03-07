@@ -68,6 +68,21 @@ type UpdateStatement struct {
 
 func (*UpdateStatement) statementNode() {}
 
+// BeginStatement represents BEGIN [TRANSACTION].
+type BeginStatement struct{}
+
+func (*BeginStatement) statementNode() {}
+
+// CommitStatement represents COMMIT [TRANSACTION].
+type CommitStatement struct{}
+
+func (*CommitStatement) statementNode() {}
+
+// RollbackStatement represents ROLLBACK [TRANSACTION].
+type RollbackStatement struct{}
+
+func (*RollbackStatement) statementNode() {}
+
 // Expression represents a value expression.
 type Expression interface {
 	exprNode()

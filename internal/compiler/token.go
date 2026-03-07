@@ -41,12 +41,16 @@ const (
 	TokenDelete
 	TokenUpdate
 	TokenSet
-	TokenPrimaryKey // PRIMARY (used with KEY)
-	TokenKey        // KEY
-	TokenOrder      // ORDER
-	TokenBy         // BY
-	TokenAsc        // ASC
-	TokenDesc       // DESC
+	TokenPrimaryKey  // PRIMARY (used with KEY)
+	TokenKey         // KEY
+	TokenOrder       // ORDER
+	TokenBy          // BY
+	TokenAsc         // ASC
+	TokenDesc        // DESC
+	TokenBegin       // BEGIN
+	TokenCommit      // COMMIT
+	TokenRollback    // ROLLBACK
+	TokenTransaction // TRANSACTION
 )
 
 type Token struct {
@@ -55,27 +59,31 @@ type Token struct {
 }
 
 var keywords = map[string]TokenType{
-	"SELECT":  TokenSelect,
-	"INSERT":  TokenInsert,
-	"INTO":    TokenInto,
-	"VALUES":  TokenValues,
-	"FROM":    TokenFrom,
-	"WHERE":   TokenWhere,
-	"AND":     TokenAnd,
-	"OR":      TokenOr,
-	"CREATE":  TokenCreate,
-	"TABLE":   TokenTable,
-	"INTEGER": TokenInteger_KW,
-	"TEXT":    TokenText,
-	"DELETE":  TokenDelete,
-	"UPDATE":  TokenUpdate,
-	"SET":     TokenSet,
-	"PRIMARY": TokenPrimaryKey,
-	"KEY":     TokenKey,
-	"ORDER":   TokenOrder,
-	"BY":      TokenBy,
-	"ASC":     TokenAsc,
-	"DESC":    TokenDesc,
+	"SELECT":      TokenSelect,
+	"INSERT":      TokenInsert,
+	"INTO":        TokenInto,
+	"VALUES":      TokenValues,
+	"FROM":        TokenFrom,
+	"WHERE":       TokenWhere,
+	"AND":         TokenAnd,
+	"OR":          TokenOr,
+	"CREATE":      TokenCreate,
+	"TABLE":       TokenTable,
+	"INTEGER":     TokenInteger_KW,
+	"TEXT":        TokenText,
+	"DELETE":      TokenDelete,
+	"UPDATE":      TokenUpdate,
+	"SET":         TokenSet,
+	"PRIMARY":     TokenPrimaryKey,
+	"KEY":         TokenKey,
+	"ORDER":       TokenOrder,
+	"BY":          TokenBy,
+	"ASC":         TokenAsc,
+	"DESC":        TokenDesc,
+	"BEGIN":       TokenBegin,
+	"COMMIT":      TokenCommit,
+	"ROLLBACK":    TokenRollback,
+	"TRANSACTION": TokenTransaction,
 }
 
 func LookupKeyword(ident string) TokenType {

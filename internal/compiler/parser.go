@@ -40,6 +40,12 @@ func (p *Parser) Parse() (Statement, error) {
 		return p.parseDelete()
 	case TokenUpdate:
 		return p.parseUpdate()
+	case TokenBegin:
+		return p.parseBegin()
+	case TokenCommit:
+		return p.parseCommit()
+	case TokenRollback:
+		return p.parseRollback()
 	default:
 		return nil, fmt.Errorf("unexpected token: %q", p.current.Literal)
 	}
@@ -475,4 +481,37 @@ func (p *Parser) parseUpdate() (*UpdateStatement, error) {
 	}
 
 	return stmt, nil
+}
+
+func (p *Parser) parseBegin() (*BeginStatement, error) {
+	p.nextToken() // skip BEGIN
+	if p.current.Type == TokenTransaction {
+		p.nextToken()
+	}
+	if p.current.Type == TokenSemicolon {
+		p.nextToken()
+	}
+	return &BeginStatement{}, nil
+}
+
+func (p *Parser) parseCommit() (*CommitStatement, error) {
+	p.nextToken() // skip COMMIT
+	if p.current.Type == TokenTransaction {
+		p.nextToken()
+	}
+	if p.current.Type == TokenSemicolon {
+		p.nextToken()
+	}
+	return &CommitStatement{}, nil
+}
+
+func (p *Parser) parseRollback() (*RollbackStatement, error) {
+	p.nextToken() // skip ROLLBACK
+	if p.current.Type == TokenTransaction {
+		p.nextToken()
+	}
+	if p.current.Type == TokenSemicolon {
+		p.nextToken()
+	}
+	return &RollbackStatement{}, nil
 }

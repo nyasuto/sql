@@ -173,3 +173,24 @@
 - VM テスト追加（2テスト）: `TestCatalogPersistence`（3セッションでのデータ永続化確認）、`TestCatalogMultipleTables`（複数テーブルの永続化と重複チェック）
 - `cmd/sqldb/main.go`、比較テスト、ベンチマークの `vm.New` 呼び出しを新シグネチャに対応
 - `make quality` 全パス確認済み
+
+### Task 14: トランザクション / WAL の実装
+- Lexer/Parser に `BEGIN`, `COMMIT`, `ROLLBACK`, `TRANSACTION` キーワードを追加: `token.go`, `ast.go`, `parser.go`
+- `BeginStatement`, `CommitStatement`, `RollbackStatement` AST ノードを追加
+- `BEGIN [TRANSACTION]`, `COMMIT [TRANSACTION]`, `ROLLBACK [TRANSACTION]` 構文の解析を実装
+- WAL (Write-Ahead Log) を `internal/storage/wal.go` に実装
+  - WAL ファイル形式: ヘッダ（マジック 0x57414C00 + バージョン + ページサイズ）+ ページレコード（ページ番号 + ページデータ）+ コミットマーカー（0x434F4D54）
+  - UNDO ログ方式: トランザクション開始時に変更前のページイメージを WAL に保存
+  - クラッシュリカバリ: `OpenPager` 時にコミットマーカーなしの WAL を検出し、before-image からデータファイルを復元
+- Pager にトランザクション機能を追加: `BeginTransaction()`, `CommitTransaction()`, `RollbackTransaction()`
+  - `BeginTransaction`: キャッシュ済みページのスナップショット保存 + WAL ファイル作成
+  - `CommitTransaction`: WAL にコミットマーカー書き込み → ページをディスクにフラッシュ → WAL 削除
+  - `RollbackTransaction`: スナップショットからページ復元 + トランザクション中に読み込んだページをキャッシュから除去 + WAL 削除
+- VM に `execBegin`, `execCommit`, `execRollback` を実装
+  - トランザクション状態管理: `inTransaction` フラグ、テーブルメタデータのスナップショット
+  - ROLLBACK 時に VM の `tables` マップと `nextPage` も復元
+  - ネストトランザクション防止、BEGIN/COMMIT/ROLLBACK の不整合エラー処理
+- VM テスト追加（7テスト）: `TestBeginCommit`, `TestBeginRollbackInsert`, `TestRollbackDelete`, `TestRollbackUpdate`, `TestRollbackCreateTable`, `TestTransactionErrors`, `TestBeginTransactionSyntax`
+- WAL/Pager テスト追加（5テスト）: `TestWALCreateAndRecover`, `TestWALCommittedIsIgnored`, `TestPagerTransactionCommit`, `TestPagerTransactionRollback`, `TestMemoryPagerTransaction`
+- 本家SQLite比較テスト追加（3テスト）: `TestCompareTransactionCommit`, `TestCompareTransactionRollback`, `TestCompareTransactionRollbackUpdate`
+- `make quality` 全パス確認済み
