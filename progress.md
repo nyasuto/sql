@@ -96,3 +96,11 @@
 - 比較テスト追加: `TestCompareLargeDatasetInternalSplit` — 5,000件での自作エンジン vs SQLite 出力比較
 - ベンチマーク有効化: `BenchmarkOurs_Insert100000` の `Skip` を除去し、10万件INSERT ベンチマークを有効化
 - `make quality` 全パス確認済み
+
+### Task 8: SELECT の B-Tree 最適化（プライマリキー検索の高速化）
+- `execSelect` にプライマリキー等値条件の検出ロジックを追加: `extractPrimaryKeyEquals` 関数
+- WHERE句が `id = N` 形式の場合、`FindRowByKey` によるO(log n) B-Tree検索に切り替え
+- `matchPKEquality` ヘルパーで `column = literal` と `literal = column` の両方向をサポート
+- ベンチマーク結果: キー検索が約217倍遅い → 約6.6倍速いに劇的改善（775ns/op vs 5,138ns/op）
+- `docs/benchmark_report.md` を最新のベンチマーク結果で更新
+- `make quality` 全パス確認済み

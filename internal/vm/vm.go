@@ -145,6 +145,20 @@ func (vm *VM) execSelect(stmt *compiler.SelectStatement) (*Result, error) {
 		return nil, err
 	}
 
+	// Try primary key point lookup optimization
+	if key, ok := extractPrimaryKeyEquals(schema, stmt.Where); ok {
+		row, err := table.FindRowByKey(key)
+		if err != nil {
+			// Key not found — return empty result
+			return &Result{Columns: outputCols}, nil
+		}
+		outRow := make([]string, len(colIndices))
+		for i, idx := range colIndices {
+			outRow[i] = formatValue(row.Values[idx])
+		}
+		return &Result{Columns: outputCols, Rows: [][]string{outRow}}, nil
+	}
+
 	// Scan all rows
 	allRows, err := table.ScanRows()
 	if err != nil {
@@ -172,6 +186,53 @@ func (vm *VM) execSelect(stmt *compiler.SelectStatement) (*Result, error) {
 	}
 
 	return result, nil
+}
+
+// extractPrimaryKeyEquals checks if the WHERE clause is a simple equality
+// condition on the primary key column (e.g., "id = 42"). Returns the key
+// value and true if optimizable, otherwise false.
+func extractPrimaryKeyEquals(schema *storage.Schema, where compiler.Expression) (uint32, bool) {
+	if schema.PrimaryKey < 0 {
+		return 0, false
+	}
+	if where == nil {
+		return 0, false
+	}
+
+	bin, ok := where.(*compiler.BinaryExpr)
+	if !ok || bin.Op != compiler.TokenEquals {
+		return 0, false
+	}
+
+	pkColName := strings.ToLower(schema.Columns[schema.PrimaryKey].Name)
+
+	// Check "column = literal" or "literal = column"
+	if key, ok := matchPKEquality(pkColName, bin.Left, bin.Right); ok {
+		return key, true
+	}
+	if key, ok := matchPKEquality(pkColName, bin.Right, bin.Left); ok {
+		return key, true
+	}
+
+	return 0, false
+}
+
+// matchPKEquality checks if colExpr is the primary key column and valExpr is
+// an integer literal. Returns the key value if matched.
+func matchPKEquality(pkColName string, colExpr, valExpr compiler.Expression) (uint32, bool) {
+	ident, ok := colExpr.(*compiler.IdentExpr)
+	if !ok || strings.ToLower(ident.Name) != pkColName {
+		return 0, false
+	}
+	lit, ok := valExpr.(*compiler.IntegerLiteral)
+	if !ok {
+		return 0, false
+	}
+	n, err := strconv.ParseInt(lit.Value, 10, 32)
+	if err != nil || n < 0 {
+		return 0, false
+	}
+	return uint32(n), true
 }
 
 func resolveSelectColumns(schema *storage.Schema, exprs []compiler.Expression) ([]string, []int, error) {
