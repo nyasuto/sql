@@ -1,0 +1,346 @@
+package vm
+
+import (
+	"fmt"
+	"strconv"
+	"strings"
+
+	"github.com/yast/sql/internal/compiler"
+	"github.com/yast/sql/internal/storage"
+)
+
+// Result represents the output of a SQL statement execution.
+type Result struct {
+	Columns []string
+	Rows    [][]string
+	Message string
+}
+
+// VM executes SQL statements against the storage engine.
+type VM struct {
+	pager    *storage.Pager
+	tables   map[string]*storage.Table
+	nextPage uint32 // next available page number
+}
+
+// New creates a new VM with the given pager.
+func New(pager *storage.Pager) *VM {
+	return &VM{
+		pager:    pager,
+		tables:   make(map[string]*storage.Table),
+		nextPage: 0,
+	}
+}
+
+// Execute runs a SQL statement and returns the result.
+func (vm *VM) Execute(stmt compiler.Statement) (*Result, error) {
+	switch s := stmt.(type) {
+	case *compiler.CreateTableStatement:
+		return vm.execCreateTable(s)
+	case *compiler.InsertStatement:
+		return vm.execInsert(s)
+	case *compiler.SelectStatement:
+		return vm.execSelect(s)
+	default:
+		return nil, fmt.Errorf("unsupported statement type: %T", stmt)
+	}
+}
+
+func (vm *VM) execCreateTable(stmt *compiler.CreateTableStatement) (*Result, error) {
+	name := strings.ToLower(stmt.TableName)
+	if _, exists := vm.tables[name]; exists {
+		return nil, fmt.Errorf("table %q already exists", stmt.TableName)
+	}
+
+	schema := &storage.Schema{
+		TableName:  stmt.TableName,
+		Columns:    make([]storage.ColumnSchema, len(stmt.Columns)),
+		PrimaryKey: -1,
+	}
+
+	for i, col := range stmt.Columns {
+		schema.Columns[i] = storage.ColumnSchema{
+			Name: col.Name,
+			Type: col.Type,
+		}
+		if col.PrimaryKey {
+			schema.PrimaryKey = i
+		}
+	}
+
+	rootPage := vm.nextPage
+	vm.nextPage++
+
+	table := &storage.Table{
+		Schema:   schema,
+		Pager:    vm.pager,
+		RootPage: rootPage,
+	}
+
+	vm.tables[name] = table
+
+	return &Result{Message: fmt.Sprintf("Table %q created.", stmt.TableName)}, nil
+}
+
+func (vm *VM) execInsert(stmt *compiler.InsertStatement) (*Result, error) {
+	name := strings.ToLower(stmt.TableName)
+	table, exists := vm.tables[name]
+	if !exists {
+		return nil, fmt.Errorf("table %q does not exist", stmt.TableName)
+	}
+
+	schema := table.Schema
+
+	// Build the row from values
+	row := &storage.Row{Values: make([]storage.Value, len(schema.Columns))}
+
+	if len(stmt.Columns) > 0 {
+		// Column list specified: map values to columns
+		if len(stmt.Columns) != len(stmt.Values) {
+			return nil, fmt.Errorf("column count (%d) does not match value count (%d)", len(stmt.Columns), len(stmt.Values))
+		}
+		for i, colName := range stmt.Columns {
+			colIdx := findColumn(schema, colName)
+			if colIdx < 0 {
+				return nil, fmt.Errorf("unknown column %q in table %q", colName, stmt.TableName)
+			}
+			val, err := evalLiteral(stmt.Values[i], schema.Columns[colIdx].Type)
+			if err != nil {
+				return nil, err
+			}
+			row.Values[colIdx] = val
+		}
+	} else {
+		// No column list: values map positionally
+		if len(stmt.Values) != len(schema.Columns) {
+			return nil, fmt.Errorf("value count (%d) does not match column count (%d)", len(stmt.Values), len(schema.Columns))
+		}
+		for i, expr := range stmt.Values {
+			val, err := evalLiteral(expr, schema.Columns[i].Type)
+			if err != nil {
+				return nil, err
+			}
+			row.Values[i] = val
+		}
+	}
+
+	if err := table.InsertRow(row); err != nil {
+		return nil, fmt.Errorf("insert: %w", err)
+	}
+
+	return &Result{Message: "1 row inserted."}, nil
+}
+
+func (vm *VM) execSelect(stmt *compiler.SelectStatement) (*Result, error) {
+	name := strings.ToLower(stmt.TableName)
+	table, exists := vm.tables[name]
+	if !exists {
+		return nil, fmt.Errorf("table %q does not exist", stmt.TableName)
+	}
+
+	schema := table.Schema
+
+	// Determine output columns
+	outputCols, colIndices, err := resolveSelectColumns(schema, stmt.Columns)
+	if err != nil {
+		return nil, err
+	}
+
+	// Scan all rows
+	allRows, err := table.ScanRows()
+	if err != nil {
+		return nil, fmt.Errorf("scan: %w", err)
+	}
+
+	// Filter and project
+	result := &Result{Columns: outputCols}
+	for _, row := range allRows {
+		if stmt.Where != nil {
+			match, err := evalWhere(schema, row, stmt.Where)
+			if err != nil {
+				return nil, err
+			}
+			if !match {
+				continue
+			}
+		}
+
+		outRow := make([]string, len(colIndices))
+		for i, idx := range colIndices {
+			outRow[i] = formatValue(row.Values[idx])
+		}
+		result.Rows = append(result.Rows, outRow)
+	}
+
+	return result, nil
+}
+
+func resolveSelectColumns(schema *storage.Schema, exprs []compiler.Expression) ([]string, []int, error) {
+	var names []string
+	var indices []int
+
+	for _, expr := range exprs {
+		switch e := expr.(type) {
+		case *compiler.StarExpr:
+			for i, col := range schema.Columns {
+				names = append(names, col.Name)
+				indices = append(indices, i)
+			}
+		case *compiler.IdentExpr:
+			idx := findColumn(schema, e.Name)
+			if idx < 0 {
+				return nil, nil, fmt.Errorf("unknown column %q", e.Name)
+			}
+			names = append(names, schema.Columns[idx].Name)
+			indices = append(indices, idx)
+		default:
+			return nil, nil, fmt.Errorf("unsupported expression in SELECT columns: %T", expr)
+		}
+	}
+	return names, indices, nil
+}
+
+func findColumn(schema *storage.Schema, name string) int {
+	lower := strings.ToLower(name)
+	for i, col := range schema.Columns {
+		if strings.ToLower(col.Name) == lower {
+			return i
+		}
+	}
+	return -1
+}
+
+func evalLiteral(expr compiler.Expression, colType string) (storage.Value, error) {
+	switch e := expr.(type) {
+	case *compiler.IntegerLiteral:
+		n, err := strconv.ParseInt(e.Value, 10, 32)
+		if err != nil {
+			return storage.Value{}, fmt.Errorf("invalid integer: %s", e.Value)
+		}
+		return storage.Value{Type: storage.ColumnTypeInt, IntVal: int32(n)}, nil
+	case *compiler.StringLiteral:
+		return storage.Value{Type: storage.ColumnTypeText, StrVal: e.Value}, nil
+	default:
+		return storage.Value{}, fmt.Errorf("unsupported value expression: %T", expr)
+	}
+}
+
+func evalWhere(schema *storage.Schema, row *storage.Row, expr compiler.Expression) (bool, error) {
+	switch e := expr.(type) {
+	case *compiler.BinaryExpr:
+		switch e.Op {
+		case compiler.TokenAnd:
+			left, err := evalWhere(schema, row, e.Left)
+			if err != nil {
+				return false, err
+			}
+			if !left {
+				return false, nil
+			}
+			return evalWhere(schema, row, e.Right)
+		case compiler.TokenOr:
+			left, err := evalWhere(schema, row, e.Left)
+			if err != nil {
+				return false, err
+			}
+			if left {
+				return true, nil
+			}
+			return evalWhere(schema, row, e.Right)
+		case compiler.TokenEquals, compiler.TokenNotEq, compiler.TokenLT, compiler.TokenGT, compiler.TokenLTEq, compiler.TokenGTEq:
+			return evalComparison(schema, row, e)
+		default:
+			return false, fmt.Errorf("unsupported binary operator in WHERE")
+		}
+	default:
+		return false, fmt.Errorf("unsupported WHERE expression: %T", expr)
+	}
+}
+
+func evalComparison(schema *storage.Schema, row *storage.Row, expr *compiler.BinaryExpr) (bool, error) {
+	leftVal, err := resolveValue(schema, row, expr.Left)
+	if err != nil {
+		return false, err
+	}
+	rightVal, err := resolveValue(schema, row, expr.Right)
+	if err != nil {
+		return false, err
+	}
+
+	cmp, err := compareValues(leftVal, rightVal)
+	if err != nil {
+		return false, err
+	}
+
+	switch expr.Op {
+	case compiler.TokenEquals:
+		return cmp == 0, nil
+	case compiler.TokenNotEq:
+		return cmp != 0, nil
+	case compiler.TokenLT:
+		return cmp < 0, nil
+	case compiler.TokenGT:
+		return cmp > 0, nil
+	case compiler.TokenLTEq:
+		return cmp <= 0, nil
+	case compiler.TokenGTEq:
+		return cmp >= 0, nil
+	default:
+		return false, fmt.Errorf("unsupported comparison operator")
+	}
+}
+
+func resolveValue(schema *storage.Schema, row *storage.Row, expr compiler.Expression) (storage.Value, error) {
+	switch e := expr.(type) {
+	case *compiler.IdentExpr:
+		idx := findColumn(schema, e.Name)
+		if idx < 0 {
+			return storage.Value{}, fmt.Errorf("unknown column %q", e.Name)
+		}
+		return row.Values[idx], nil
+	case *compiler.IntegerLiteral:
+		n, err := strconv.ParseInt(e.Value, 10, 32)
+		if err != nil {
+			return storage.Value{}, fmt.Errorf("invalid integer: %s", e.Value)
+		}
+		return storage.Value{Type: storage.ColumnTypeInt, IntVal: int32(n)}, nil
+	case *compiler.StringLiteral:
+		return storage.Value{Type: storage.ColumnTypeText, StrVal: e.Value}, nil
+	default:
+		return storage.Value{}, fmt.Errorf("unsupported expression in comparison: %T", expr)
+	}
+}
+
+func compareValues(a, b storage.Value) (int, error) {
+	if a.Type == storage.ColumnTypeInt && b.Type == storage.ColumnTypeInt {
+		if a.IntVal < b.IntVal {
+			return -1, nil
+		}
+		if a.IntVal > b.IntVal {
+			return 1, nil
+		}
+		return 0, nil
+	}
+
+	// Compare as strings for TEXT or mixed types
+	sa := formatValue(a)
+	sb := formatValue(b)
+	if sa < sb {
+		return -1, nil
+	}
+	if sa > sb {
+		return 1, nil
+	}
+	return 0, nil
+}
+
+func formatValue(v storage.Value) string {
+	switch v.Type {
+	case storage.ColumnTypeInt:
+		return strconv.FormatInt(int64(v.IntVal), 10)
+	case storage.ColumnTypeText:
+		return v.StrVal
+	default:
+		return ""
+	}
+}

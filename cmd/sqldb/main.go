@@ -7,12 +7,29 @@ import (
 	"strings"
 
 	"github.com/yast/sql/internal/compiler"
+	"github.com/yast/sql/internal/storage"
+	"github.com/yast/sql/internal/vm"
 )
 
 func main() {
 	fmt.Println("sqldb - SQLite-compatible database engine")
 	fmt.Println("Type SQL statements or .exit to quit.")
 
+	var pager *storage.Pager
+	var err error
+
+	if len(os.Args) > 1 {
+		pager, err = storage.OpenPager(os.Args[1])
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "Error opening database: %v\n", err)
+			os.Exit(1)
+		}
+		defer func() { _ = pager.Close() }()
+	} else {
+		pager = storage.NewMemoryPager()
+	}
+
+	engine := vm.New(pager)
 	scanner := bufio.NewScanner(os.Stdin)
 
 	for {
@@ -42,6 +59,21 @@ func main() {
 			continue
 		}
 
-		fmt.Printf("Parsed: %T\n", stmt)
+		result, err := engine.Execute(stmt)
+		if err != nil {
+			fmt.Printf("Error: %v\n", err)
+			continue
+		}
+
+		if result.Message != "" {
+			fmt.Println(result.Message)
+		}
+
+		if len(result.Rows) > 0 {
+			fmt.Println(strings.Join(result.Columns, "|"))
+			for _, row := range result.Rows {
+				fmt.Println(strings.Join(row, "|"))
+			}
+		}
 	}
 }

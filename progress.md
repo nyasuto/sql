@@ -19,3 +19,12 @@
 - REPL（対話型プロンプト）を `cmd/sqldb/main.go` に実装: メタコマンド(.exit)対応、SQL入力をパースして結果表示
 - Lexer/Parserのテスト（11テストケース）を作成し全パス確認
 - `make quality` 全パス確認済み
+
+### Task 2: 仮想マシン（VM）とページング（ストレージ）の実装
+- Pager（ページ管理）を `internal/storage/pager.go` に実装: 固定長4096バイトページの読み書き、ファイルI/O、メモリページャー対応
+- テーブル・行のシリアライズを `internal/storage/table.go` に実装: Schema定義、Row/Value型、INTEGER(4bytes)/TEXT(可変長)のシリアライズ・デシリアライズ、ページ内逐次格納
+- VM（仮想マシン）を `internal/vm/vm.go` に実装: CREATE TABLE/INSERT/SELECTの実行、WHERE句評価（比較演算子、AND/OR）、テーブルカタログ管理
+- REPLをVMと統合: `cmd/sqldb/main.go` でSQL実行結果をパイプ区切りで表示、ファイル指定オプション対応
+- Pagerテスト（メモリ・ファイル・MaxPages・シリアライズ・テーブル操作: 5テスト）作成・全パス
+- VMテスト（CREATE TABLE・INSERT・SELECT・WHERE・カラム指定・文字列比較・100件INSERT: 8テスト）作成・全パス
+- `make quality` 全パス確認済み

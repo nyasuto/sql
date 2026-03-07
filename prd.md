@@ -15,7 +15,7 @@ Go言語を用いてゼロからSQLiteライクなデータベースエンジン
 - [x] **Task 1: REPLとSQLコンパイラ（字句・構文解析）の実装**
   - 対話型プロンプトと、入力されたSQL（`insert`, `select` 等）をASTに変換するパーサーを `internal/compiler/` に実装する。
 
-- [ ] **Task 2: 仮想マシン（VM）とページング（ストレージ）の実装**
+- [x] **Task 2: 仮想マシン（VM）とページング（ストレージ）の実装**
   - メモリ上のデータをOSのファイルに固定長のページサイズで読み書きする `Pager` を `internal/storage/` に実装する。
   - `select` や `insert` のステートメントを実行するVMを `internal/vm/` に実装する。
 
