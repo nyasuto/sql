@@ -133,17 +133,17 @@ func TestSerializeDeserializeRow(t *testing.T) {
 func TestTableInsertAndScan(t *testing.T) {
 	pager := NewMemoryPager()
 	schema := &Schema{
-		TableName: "users",
+		TableName:  "users",
+		PrimaryKey: 0,
 		Columns: []ColumnSchema{
 			{Name: "id", Type: ColumnTypeInt},
 			{Name: "name", Type: ColumnTypeText},
 		},
 	}
 
-	table := &Table{
-		Schema:   schema,
-		Pager:    pager,
-		RootPage: 0,
+	table, err := InitTable(schema, pager, 0)
+	if err != nil {
+		t.Fatalf("InitTable: %v", err)
 	}
 
 	// Insert rows

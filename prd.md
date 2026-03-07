@@ -19,7 +19,7 @@ Go言語を用いてゼロからSQLiteライクなデータベースエンジン
   - メモリ上のデータをOSのファイルに固定長のページサイズで読み書きする `Pager` を `internal/storage/` に実装する。
   - `select` や `insert` のステートメントを実行するVMを `internal/vm/` に実装する。
 
-- [ ] **Task 3: B-Tree構造の実装**
+- [x] **Task 3: B-Tree構造の実装**
   - データをB-Tree構造（Leaf Node および Internal Node）でファイルに永続化・検索できるようにエンジンを改修する。
 
 - [ ] **Task 4: 本家SQLiteとの出力比較テスト（Integration Test）の追加**

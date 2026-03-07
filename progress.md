@@ -28,3 +28,19 @@
 - Pagerテスト（メモリ・ファイル・MaxPages・シリアライズ・テーブル操作: 5テスト）作成・全パス
 - VMテスト（CREATE TABLE・INSERT・SELECT・WHERE・カラム指定・文字列比較・100件INSERT: 8テスト）作成・全パス
 - `make quality` 全パス確認済み
+
+### Task 3: B-Tree構造の実装
+- B-Treeノード構造を `internal/storage/btree.go` に実装: Leaf Node（キー+行データ格納）、Internal Node（キー+子ページポインタ格納）
+- ノードヘッダ: 共通ヘッダ（type, parent, numCells: 9bytes）+ Leaf固有（nextLeaf: 4bytes）/ Internal固有（rightChild: 4bytes）
+- Leaf Node操作: ソート済み挿入（InsertLeafCell）、セル読み取り、使用バイト数計算
+- Internal Node操作: セル挿入（InsertInternalCell）、キーによる子ページ検索（FindChildForKey）
+- Leaf分割（splitAndInsert）: フルになったLeafを2つに分割し、親Internal Nodeにセパレータキーを挿入
+- ルート分割（createNewRoot）: ルートがLeafの場合、新しいInternal Nodeをルートとして作成
+- 親への挿入（insertIntoParent）: 分割後のキーを親Internal Nodeに伝播
+- Table改修: `InsertRow`をB-Tree挿入に変更、`ScanRows`をLeafノードのnext-leafポインタ走査に変更
+- `FindRowByKey`メソッド追加: B-Tree走査によるキー検索
+- `InitTable`関数追加: ルートページをLeaf Nodeとして初期化
+- VM改修: `execCreateTable`で`InitTable`を使用するように変更
+- B-Treeテスト（9テスト）作成: ノード初期化、ソート済み挿入、Internal Node検索、Leaf分割（200件挿入）、キー検索、重複キーエラー、最大キー取得
+- 既存テスト（VM 8テスト + Storage 5テスト）も全パス
+- `make quality` 全パス確認済み

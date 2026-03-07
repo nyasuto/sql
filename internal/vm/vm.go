@@ -71,10 +71,9 @@ func (vm *VM) execCreateTable(stmt *compiler.CreateTableStatement) (*Result, err
 	rootPage := vm.nextPage
 	vm.nextPage++
 
-	table := &storage.Table{
-		Schema:   schema,
-		Pager:    vm.pager,
-		RootPage: rootPage,
+	table, err := storage.InitTable(schema, vm.pager, rootPage)
+	if err != nil {
+		return nil, fmt.Errorf("init table: %w", err)
 	}
 
 	vm.tables[name] = table
