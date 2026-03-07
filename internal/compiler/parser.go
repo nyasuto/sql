@@ -1,0 +1,348 @@
+package compiler
+
+import "fmt"
+
+type Parser struct {
+	lexer   *Lexer
+	current Token
+	peek    Token
+}
+
+func NewParser(input string) *Parser {
+	p := &Parser{lexer: NewLexer(input)}
+	p.nextToken()
+	p.nextToken()
+	return p
+}
+
+func (p *Parser) nextToken() {
+	p.current = p.peek
+	p.peek = p.lexer.NextToken()
+}
+
+func (p *Parser) expect(t TokenType) error {
+	if p.current.Type != t {
+		return fmt.Errorf("expected token type %d, got %d (%q)", t, p.current.Type, p.current.Literal)
+	}
+	p.nextToken()
+	return nil
+}
+
+func (p *Parser) Parse() (Statement, error) {
+	switch p.current.Type {
+	case TokenSelect:
+		return p.parseSelect()
+	case TokenInsert:
+		return p.parseInsert()
+	case TokenCreate:
+		return p.parseCreateTable()
+	default:
+		return nil, fmt.Errorf("unexpected token: %q", p.current.Literal)
+	}
+}
+
+func (p *Parser) parseSelect() (*SelectStatement, error) {
+	p.nextToken() // skip SELECT
+
+	stmt := &SelectStatement{}
+
+	columns, err := p.parseSelectColumns()
+	if err != nil {
+		return nil, err
+	}
+	stmt.Columns = columns
+
+	if err := p.expect(TokenFrom); err != nil {
+		return nil, fmt.Errorf("expected FROM: %w", err)
+	}
+
+	if p.current.Type != TokenIdent {
+		return nil, fmt.Errorf("expected table name, got %q", p.current.Literal)
+	}
+	stmt.TableName = p.current.Literal
+	p.nextToken()
+
+	if p.current.Type == TokenWhere {
+		p.nextToken()
+		where, err := p.parseExpression()
+		if err != nil {
+			return nil, err
+		}
+		stmt.Where = where
+	}
+
+	// optional semicolon
+	if p.current.Type == TokenSemicolon {
+		p.nextToken()
+	}
+
+	return stmt, nil
+}
+
+func (p *Parser) parseSelectColumns() ([]Expression, error) {
+	if p.current.Type == TokenStar {
+		p.nextToken()
+		return []Expression{&StarExpr{}}, nil
+	}
+
+	var columns []Expression
+	for {
+		expr, err := p.parsePrimaryExpression()
+		if err != nil {
+			return nil, err
+		}
+		columns = append(columns, expr)
+
+		if p.current.Type != TokenComma {
+			break
+		}
+		p.nextToken() // skip comma
+	}
+	return columns, nil
+}
+
+func (p *Parser) parseInsert() (*InsertStatement, error) {
+	p.nextToken() // skip INSERT
+
+	if err := p.expect(TokenInto); err != nil {
+		return nil, fmt.Errorf("expected INTO: %w", err)
+	}
+
+	stmt := &InsertStatement{}
+
+	if p.current.Type != TokenIdent {
+		return nil, fmt.Errorf("expected table name, got %q", p.current.Literal)
+	}
+	stmt.TableName = p.current.Literal
+	p.nextToken()
+
+	// optional column list
+	if p.current.Type == TokenLParen {
+		p.nextToken()
+		cols, err := p.parseIdentList()
+		if err != nil {
+			return nil, err
+		}
+		stmt.Columns = cols
+		if err := p.expect(TokenRParen); err != nil {
+			return nil, err
+		}
+	}
+
+	if err := p.expect(TokenValues); err != nil {
+		return nil, fmt.Errorf("expected VALUES: %w", err)
+	}
+
+	if err := p.expect(TokenLParen); err != nil {
+		return nil, err
+	}
+
+	values, err := p.parseExpressionList()
+	if err != nil {
+		return nil, err
+	}
+	stmt.Values = values
+
+	if err := p.expect(TokenRParen); err != nil {
+		return nil, err
+	}
+
+	if p.current.Type == TokenSemicolon {
+		p.nextToken()
+	}
+
+	return stmt, nil
+}
+
+func (p *Parser) parseCreateTable() (*CreateTableStatement, error) {
+	p.nextToken() // skip CREATE
+
+	if err := p.expect(TokenTable); err != nil {
+		return nil, fmt.Errorf("expected TABLE: %w", err)
+	}
+
+	stmt := &CreateTableStatement{}
+
+	if p.current.Type != TokenIdent {
+		return nil, fmt.Errorf("expected table name, got %q", p.current.Literal)
+	}
+	stmt.TableName = p.current.Literal
+	p.nextToken()
+
+	if err := p.expect(TokenLParen); err != nil {
+		return nil, err
+	}
+
+	for {
+		col, err := p.parseColumnDef()
+		if err != nil {
+			return nil, err
+		}
+		stmt.Columns = append(stmt.Columns, col)
+
+		if p.current.Type != TokenComma {
+			break
+		}
+		p.nextToken()
+	}
+
+	if err := p.expect(TokenRParen); err != nil {
+		return nil, err
+	}
+
+	if p.current.Type == TokenSemicolon {
+		p.nextToken()
+	}
+
+	return stmt, nil
+}
+
+func (p *Parser) parseColumnDef() (ColumnDef, error) {
+	col := ColumnDef{}
+
+	if p.current.Type != TokenIdent {
+		return col, fmt.Errorf("expected column name, got %q", p.current.Literal)
+	}
+	col.Name = p.current.Literal
+	p.nextToken()
+
+	// column type
+	switch p.current.Type {
+	case TokenInteger_KW:
+		col.Type = "INTEGER"
+		p.nextToken()
+	case TokenText:
+		col.Type = "TEXT"
+		p.nextToken()
+	default:
+		return col, fmt.Errorf("expected column type (INTEGER or TEXT), got %q", p.current.Literal)
+	}
+
+	// optional PRIMARY KEY
+	if p.current.Type == TokenPrimaryKey {
+		p.nextToken()
+		if err := p.expect(TokenKey); err != nil {
+			return col, fmt.Errorf("expected KEY after PRIMARY: %w", err)
+		}
+		col.PrimaryKey = true
+	}
+
+	return col, nil
+}
+
+func (p *Parser) parseIdentList() ([]string, error) {
+	var idents []string
+	for {
+		if p.current.Type != TokenIdent {
+			return nil, fmt.Errorf("expected identifier, got %q", p.current.Literal)
+		}
+		idents = append(idents, p.current.Literal)
+		p.nextToken()
+
+		if p.current.Type != TokenComma {
+			break
+		}
+		p.nextToken()
+	}
+	return idents, nil
+}
+
+func (p *Parser) parseExpressionList() ([]Expression, error) {
+	var exprs []Expression
+	for {
+		expr, err := p.parsePrimaryExpression()
+		if err != nil {
+			return nil, err
+		}
+		exprs = append(exprs, expr)
+
+		if p.current.Type != TokenComma {
+			break
+		}
+		p.nextToken()
+	}
+	return exprs, nil
+}
+
+func (p *Parser) parseExpression() (Expression, error) {
+	return p.parseOrExpression()
+}
+
+func (p *Parser) parseOrExpression() (Expression, error) {
+	left, err := p.parseAndExpression()
+	if err != nil {
+		return nil, err
+	}
+
+	for p.current.Type == TokenOr {
+		op := p.current.Type
+		p.nextToken()
+		right, err := p.parseAndExpression()
+		if err != nil {
+			return nil, err
+		}
+		left = &BinaryExpr{Left: left, Op: op, Right: right}
+	}
+	return left, nil
+}
+
+func (p *Parser) parseAndExpression() (Expression, error) {
+	left, err := p.parseComparison()
+	if err != nil {
+		return nil, err
+	}
+
+	for p.current.Type == TokenAnd {
+		op := p.current.Type
+		p.nextToken()
+		right, err := p.parseComparison()
+		if err != nil {
+			return nil, err
+		}
+		left = &BinaryExpr{Left: left, Op: op, Right: right}
+	}
+	return left, nil
+}
+
+func (p *Parser) parseComparison() (Expression, error) {
+	left, err := p.parsePrimaryExpression()
+	if err != nil {
+		return nil, err
+	}
+
+	switch p.current.Type {
+	case TokenEquals, TokenNotEq, TokenLT, TokenGT, TokenLTEq, TokenGTEq:
+		op := p.current.Type
+		p.nextToken()
+		right, err := p.parsePrimaryExpression()
+		if err != nil {
+			return nil, err
+		}
+		return &BinaryExpr{Left: left, Op: op, Right: right}, nil
+	}
+
+	return left, nil
+}
+
+func (p *Parser) parsePrimaryExpression() (Expression, error) {
+	switch p.current.Type {
+	case TokenIdent:
+		expr := &IdentExpr{Name: p.current.Literal}
+		p.nextToken()
+		return expr, nil
+	case TokenInteger:
+		expr := &IntegerLiteral{Value: p.current.Literal}
+		p.nextToken()
+		return expr, nil
+	case TokenString:
+		expr := &StringLiteral{Value: p.current.Literal}
+		p.nextToken()
+		return expr, nil
+	case TokenStar:
+		expr := &StarExpr{}
+		p.nextToken()
+		return expr, nil
+	default:
+		return nil, fmt.Errorf("unexpected token in expression: %q", p.current.Literal)
+	}
+}

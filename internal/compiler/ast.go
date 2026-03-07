@@ -1,0 +1,79 @@
+package compiler
+
+// Statement represents a SQL statement.
+type Statement interface {
+	statementNode()
+}
+
+// ColumnDef represents a column definition in CREATE TABLE.
+type ColumnDef struct {
+	Name       string
+	Type       string
+	PrimaryKey bool
+}
+
+// CreateTableStatement represents CREATE TABLE ...
+type CreateTableStatement struct {
+	TableName string
+	Columns   []ColumnDef
+}
+
+func (*CreateTableStatement) statementNode() {}
+
+// InsertStatement represents INSERT INTO ... VALUES ...
+type InsertStatement struct {
+	TableName string
+	Columns   []string
+	Values    []Expression
+}
+
+func (*InsertStatement) statementNode() {}
+
+// SelectStatement represents SELECT ... FROM ... WHERE ...
+type SelectStatement struct {
+	Columns   []Expression
+	TableName string
+	Where     Expression
+}
+
+func (*SelectStatement) statementNode() {}
+
+// Expression represents a value expression.
+type Expression interface {
+	exprNode()
+}
+
+// StarExpr represents *.
+type StarExpr struct{}
+
+func (*StarExpr) exprNode() {}
+
+// IdentExpr represents a column or table name reference.
+type IdentExpr struct {
+	Name string
+}
+
+func (*IdentExpr) exprNode() {}
+
+// IntegerLiteral represents an integer constant.
+type IntegerLiteral struct {
+	Value string
+}
+
+func (*IntegerLiteral) exprNode() {}
+
+// StringLiteral represents a string constant.
+type StringLiteral struct {
+	Value string
+}
+
+func (*StringLiteral) exprNode() {}
+
+// BinaryExpr represents a binary expression (e.g., a = 1, a AND b).
+type BinaryExpr struct {
+	Left  Expression
+	Op    TokenType
+	Right Expression
+}
+
+func (*BinaryExpr) exprNode() {}

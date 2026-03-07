@@ -1,0 +1,72 @@
+package compiler
+
+type TokenType int
+
+const (
+	// Special tokens
+	TokenEOF TokenType = iota
+	TokenIllegal
+
+	// Literals
+	TokenIdent   // column names, table names
+	TokenInteger // 123
+	TokenString  // 'hello'
+
+	// Operators and delimiters
+	TokenStar      // *
+	TokenComma     // ,
+	TokenLParen    // (
+	TokenRParen    // )
+	TokenSemicolon // ;
+	TokenEquals    // =
+	TokenNotEq     // !=
+	TokenLT        // <
+	TokenGT        // >
+	TokenLTEq      // <=
+	TokenGTEq      // >=
+
+	// Keywords
+	TokenSelect
+	TokenInsert
+	TokenInto
+	TokenValues
+	TokenFrom
+	TokenWhere
+	TokenAnd
+	TokenOr
+	TokenCreate
+	TokenTable
+	TokenInteger_KW // INTEGER keyword (type)
+	TokenText       // TEXT keyword (type)
+	TokenPrimaryKey // PRIMARY (used with KEY)
+	TokenKey        // KEY
+)
+
+type Token struct {
+	Type    TokenType
+	Literal string
+}
+
+var keywords = map[string]TokenType{
+	"SELECT":  TokenSelect,
+	"INSERT":  TokenInsert,
+	"INTO":    TokenInto,
+	"VALUES":  TokenValues,
+	"FROM":    TokenFrom,
+	"WHERE":   TokenWhere,
+	"AND":     TokenAnd,
+	"OR":      TokenOr,
+	"CREATE":  TokenCreate,
+	"TABLE":   TokenTable,
+	"INTEGER": TokenInteger_KW,
+	"TEXT":    TokenText,
+	"PRIMARY": TokenPrimaryKey,
+	"KEY":     TokenKey,
+}
+
+func LookupKeyword(ident string) TokenType {
+	if tok, ok := keywords[ident]; ok {
+		return tok
+	}
+	return TokenIdent
+}

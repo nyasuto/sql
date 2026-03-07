@@ -1,0 +1,153 @@
+package compiler
+
+import "testing"
+
+func TestParseSelect(t *testing.T) {
+	tests := []struct {
+		input     string
+		tableName string
+		numCols   int
+		hasWhere  bool
+	}{
+		{"SELECT * FROM users", "users", 1, false},
+		{"SELECT id, name FROM users", "users", 2, false},
+		{"SELECT id FROM users WHERE id = 1", "users", 1, true},
+		{"select * from users;", "users", 1, false},
+	}
+
+	for _, tt := range tests {
+		p := NewParser(tt.input)
+		stmt, err := p.Parse()
+		if err != nil {
+			t.Errorf("Parse(%q) error: %v", tt.input, err)
+			continue
+		}
+
+		sel, ok := stmt.(*SelectStatement)
+		if !ok {
+			t.Errorf("Parse(%q) expected *SelectStatement, got %T", tt.input, stmt)
+			continue
+		}
+
+		if sel.TableName != tt.tableName {
+			t.Errorf("Parse(%q) table = %q, want %q", tt.input, sel.TableName, tt.tableName)
+		}
+		if len(sel.Columns) != tt.numCols {
+			t.Errorf("Parse(%q) columns = %d, want %d", tt.input, len(sel.Columns), tt.numCols)
+		}
+		if (sel.Where != nil) != tt.hasWhere {
+			t.Errorf("Parse(%q) hasWhere = %v, want %v", tt.input, sel.Where != nil, tt.hasWhere)
+		}
+	}
+}
+
+func TestParseSelectWhere(t *testing.T) {
+	p := NewParser("SELECT id FROM users WHERE id = 1")
+	stmt, err := p.Parse()
+	if err != nil {
+		t.Fatalf("Parse error: %v", err)
+	}
+
+	sel := stmt.(*SelectStatement)
+	bin, ok := sel.Where.(*BinaryExpr)
+	if !ok {
+		t.Fatalf("expected *BinaryExpr, got %T", sel.Where)
+	}
+
+	ident, ok := bin.Left.(*IdentExpr)
+	if !ok || ident.Name != "id" {
+		t.Errorf("left = %v, want IdentExpr{id}", bin.Left)
+	}
+	if bin.Op != TokenEquals {
+		t.Errorf("op = %d, want TokenEquals", bin.Op)
+	}
+	lit, ok := bin.Right.(*IntegerLiteral)
+	if !ok || lit.Value != "1" {
+		t.Errorf("right = %v, want IntegerLiteral{1}", bin.Right)
+	}
+}
+
+func TestParseSelectWhereAnd(t *testing.T) {
+	p := NewParser("SELECT * FROM users WHERE id = 1 AND name = 'Alice'")
+	stmt, err := p.Parse()
+	if err != nil {
+		t.Fatalf("Parse error: %v", err)
+	}
+
+	sel := stmt.(*SelectStatement)
+	bin, ok := sel.Where.(*BinaryExpr)
+	if !ok {
+		t.Fatalf("expected *BinaryExpr, got %T", sel.Where)
+	}
+	if bin.Op != TokenAnd {
+		t.Errorf("op = %d, want TokenAnd", bin.Op)
+	}
+}
+
+func TestParseInsert(t *testing.T) {
+	p := NewParser("INSERT INTO users (id, name, email) VALUES (1, 'Alice', 'alice@example.com')")
+	stmt, err := p.Parse()
+	if err != nil {
+		t.Fatalf("Parse error: %v", err)
+	}
+
+	ins, ok := stmt.(*InsertStatement)
+	if !ok {
+		t.Fatalf("expected *InsertStatement, got %T", stmt)
+	}
+
+	if ins.TableName != "users" {
+		t.Errorf("table = %q, want 'users'", ins.TableName)
+	}
+	if len(ins.Columns) != 3 {
+		t.Errorf("columns = %d, want 3", len(ins.Columns))
+	}
+	if len(ins.Values) != 3 {
+		t.Errorf("values = %d, want 3", len(ins.Values))
+	}
+}
+
+func TestParseCreateTable(t *testing.T) {
+	p := NewParser("CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT, email TEXT)")
+	stmt, err := p.Parse()
+	if err != nil {
+		t.Fatalf("Parse error: %v", err)
+	}
+
+	create, ok := stmt.(*CreateTableStatement)
+	if !ok {
+		t.Fatalf("expected *CreateTableStatement, got %T", stmt)
+	}
+
+	if create.TableName != "users" {
+		t.Errorf("table = %q, want 'users'", create.TableName)
+	}
+	if len(create.Columns) != 3 {
+		t.Errorf("columns = %d, want 3", len(create.Columns))
+	}
+	if !create.Columns[0].PrimaryKey {
+		t.Error("expected first column to be PRIMARY KEY")
+	}
+	if create.Columns[0].Type != "INTEGER" {
+		t.Errorf("column[0].Type = %q, want 'INTEGER'", create.Columns[0].Type)
+	}
+	if create.Columns[1].Type != "TEXT" {
+		t.Errorf("column[1].Type = %q, want 'TEXT'", create.Columns[1].Type)
+	}
+}
+
+func TestParseError(t *testing.T) {
+	tests := []string{
+		"INVALID QUERY",
+		"SELECT",
+		"INSERT users",
+	}
+
+	for _, input := range tests {
+		p := NewParser(input)
+		_, err := p.Parse()
+		if err == nil {
+			t.Errorf("Parse(%q) expected error, got nil", input)
+		}
+	}
+}

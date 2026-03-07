@@ -12,7 +12,7 @@ Go言語を用いてゼロからSQLiteライクなデータベースエンジン
   - 本家のSQLite（`mattn/go-sqlite3` 等のドライバ、またはローカルの `sqlite3` CLI）をテスト内で呼び出せる検証環境を構築する。
   - ビルド・テスト・ベンチマーク実行を定義した `Makefile` と、ルートの `README.md` を作成する。
 
-- [ ] **Task 1: REPLとSQLコンパイラ（字句・構文解析）の実装**
+- [x] **Task 1: REPLとSQLコンパイラ（字句・構文解析）の実装**
   - 対話型プロンプトと、入力されたSQL（`insert`, `select` 等）をASTに変換するパーサーを `internal/compiler/` に実装する。
 
 - [ ] **Task 2: 仮想マシン（VM）とページング（ストレージ）の実装**
