@@ -279,6 +279,24 @@
 - 本家SQLite比較テスト追加（1テスト）: `TestCompareDropTable` — DROP後のアクセスエラー、同名再作成、別テーブルの独立性
 - `make quality` 全パス確認済み
 
+### Task 22: ドキュメント更新
+- `docs/architecture.md` を現在の実装状態に合わせて全面更新
+  - 全体構成図にCatalog、WAL、トランザクション制御を追加
+  - SQL Compiler: 全対応SQL文（DDL/DML/TCL）、WHERE式（IS NULL/LIKE）、集約関数、NULL対応を反映
+  - VM: UPDATE/DELETE/DROP TABLE/トランザクション、PK最適化（等値・範囲）、集約クエリ、ORDER BY/LIMIT/OFFSETを反映
+  - Storage Engine: Catalog永続化、WAL、NULL対応シリアライズ、ScanRowsInRange、sync.Pool最適化、Internal Node分割を反映
+  - 制約・未実装機能リストを最新化
+- `docs/file_format.md` にカタログページとWALフォーマットを追記
+  - カタログページ（ページ0）: マジックナンバー、テーブルエントリ構造、カラム定義構造
+  - WALファイル: ヘッダ（マジック+バージョン+ページサイズ）、ページレコード、コミットマーカー、リカバリロジック
+  - 行データシリアライズにNULLフラグバイトの説明を追加、NULL値を含む例を追加
+- `README.md` を更新
+  - 対応SQL構文セクションを追加: DDL（CREATE TABLE/DROP TABLE）、DML（INSERT/SELECT/UPDATE/DELETE、LIKE、IS NULL、集約関数、ORDER BY、LIMIT/OFFSET）、TCL（BEGIN/COMMIT/ROLLBACK）
+  - 主な機能セクションを追加: B-Tree、PK最適化、カタログ永続化、WAL、NULL対応、パフォーマンス最適化
+  - 制約・未実装機能リストを最新化
+  - ドキュメントへのリンクを追加
+- `make quality` 全パス確認済み
+
 ### Task 21: LIKE 演算子の実装
 - Lexer/Parser に `LIKE` キーワードと `LikeExpr` AST ノードを追加: `token.go`, `ast.go`, `parser.go`
 - `parseComparison` に `LIKE` / `NOT LIKE` 構文の解析を実装

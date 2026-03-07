@@ -18,8 +18,12 @@
 │            Virtual Machine (VM)             │
 │              (internal/vm/)                 │
 │   ┌──────────────────────────────────────┐  │
-│   │  CREATE TABLE / INSERT / SELECT 実行  │  │
-│   │  WHERE評価 (AND/OR/比較演算子)        │  │
+│   │  DML: SELECT / INSERT / UPDATE /     │  │
+│   │       DELETE                         │  │
+│   │  DDL: CREATE TABLE / DROP TABLE      │  │
+│   │  TCL: BEGIN / COMMIT / ROLLBACK      │  │
+│   │  WHERE評価 / ORDER BY / LIMIT        │  │
+│   │  集約関数 (COUNT/MIN/MAX/SUM/AVG)    │  │
 │   └──────────────────────────────────────┘  │
 ├─────────────────────────────────────────────┤
 │           Storage Engine                    │
@@ -28,8 +32,12 @@
 │   │   Pager    │  │   B-Tree (Table)    │  │
 │   │ (ページI/O) │  │  Leaf / Internal    │  │
 │   └────────────┘  └─────────────────────┘  │
+│   ┌────────────┐  ┌─────────────────────┐  │
+│   │  Catalog   │  │       WAL           │  │
+│   │ (ページ0)   │  │ (障害復旧ログ)       │  │
+│   └────────────┘  └─────────────────────┘  │
 │           ↕ ファイルI/O                      │
-│        [database.db]                        │
+│      [database.db]  [database.db-wal]       │
 └─────────────────────────────────────────────┘
 ```
 
@@ -59,7 +67,7 @@ SQL文字列をAST（抽象構文木）に変換するフロントエンド。
 
 入力文字列を1文字ずつ走査し、トークン列を生成する。
 
-- **対応トークン**: SQLキーワード（SELECT, INSERT, CREATE TABLE, WHERE, AND, OR, FROM, INTO, VALUES, PRIMARY KEY）、識別子、整数・文字列リテラル、演算子（`=`, `!=`, `<`, `>`, `<=`, `>=`）、記号（`*`, `,`, `(`, `)`, `;`）
+- **対応トークン**: SQLキーワード（SELECT, INSERT, UPDATE, DELETE, CREATE TABLE, DROP TABLE, BEGIN, COMMIT, ROLLBACK, WHERE, AND, OR, FROM, INTO, VALUES, SET, ORDER BY, ASC, DESC, LIMIT, OFFSET, IS, NOT, NULL, LIKE, PRIMARY KEY）、識別子、整数・文字列リテラル、演算子（`=`, `!=`, `<`, `>`, `<=`, `>=`）、記号（`*`, `,`, `(`, `)`, `;`）
 - **大文字小文字非区別**: キーワードは大文字に正規化して判定
 
 #### Parser (`parser.go`)
@@ -68,16 +76,23 @@ SQL文字列をAST（抽象構文木）に変換するフロントエンド。
 
 - **対応SQL文**:
   - `CREATE TABLE name (col1 TYPE, col2 TYPE, ...)`
+  - `DROP TABLE name`
   - `INSERT INTO name [(cols)] VALUES (vals)`
-  - `SELECT cols FROM name [WHERE expr]`
-- **WHERE式の優先順位**: OR → AND → 比較演算子の順に評価（再帰下降で自然に実現）
+  - `SELECT cols FROM name [WHERE expr] [ORDER BY col [ASC|DESC], ...] [LIMIT n] [OFFSET n]`
+  - `UPDATE name SET col = val [, ...] [WHERE expr]`
+  - `DELETE FROM name [WHERE expr]`
+  - `BEGIN [TRANSACTION]` / `COMMIT [TRANSACTION]` / `ROLLBACK [TRANSACTION]`
+- **WHERE式**: OR → AND → 比較演算子 → IS [NOT] NULL / LIKE / NOT LIKE の優先順位（再帰下降で実現）
+- **集約関数**: `COUNT(*)`, `MIN(col)`, `MAX(col)`, `SUM(col)`, `AVG(col)` をSELECTカラムとして使用可能
+- **NULL**: `NULL` リテラル、`IS NULL` / `IS NOT NULL` 条件
+- **LIKE**: `expr LIKE pattern` / `expr NOT LIKE pattern`（`%`, `_` ワイルドカード）
 
 #### AST (`ast.go`)
 
 SQL文の構造を表現するデータ型群。
 
-- `Statement` インターフェース: `CreateTableStatement`, `InsertStatement`, `SelectStatement`
-- `Expression` インターフェース: `StarExpr`, `IdentExpr`, `IntegerLiteral`, `StringLiteral`, `BinaryExpr`
+- `Statement` インターフェース: `CreateTableStatement`, `DropTableStatement`, `InsertStatement`, `SelectStatement`, `UpdateStatement`, `DeleteStatement`, `BeginStatement`, `CommitStatement`, `RollbackStatement`
+- `Expression` インターフェース: `StarExpr`, `IdentExpr`, `IntegerLiteral`, `StringLiteral`, `NullLiteral`, `BinaryExpr`, `FunctionCallExpr`, `IsNullExpr`, `IsNotNullExpr`, `LikeExpr`
 
 ### 3. Virtual Machine (`internal/vm/`)
 
@@ -85,17 +100,26 @@ ASTを受け取り、Storage Engineに対して実際のデータ操作を行う
 
 #### VM (`vm.go`)
 
-- **テーブルカタログ**: `map[string]*storage.Table` でテーブルメタデータを管理
+- **テーブルカタログ**: `map[string]*storage.Table` でテーブルメタデータを管理。ページ0に永続化
 - **ページ割り当て**: `nextPage` カウンタで新規テーブルにルートページを割り当て
-- **CREATE TABLE**: スキーマ定義を構築し、B-Treeのルートページを初期化
-- **INSERT**: 値をRowに変換し、テーブルのB-Treeに挿入
-- **SELECT**: 全行をスキャンし、WHERE条件でフィルタ、カラム射影して結果を返却
+- **CREATE TABLE**: スキーマ定義を構築し、B-Treeのルートページを初期化。カタログに永続化
+- **DROP TABLE**: テーブルカタログから除去し、カタログをページ0に再保存
+- **INSERT**: 値をRowに変換し、テーブルのB-Treeに挿入。カラムリスト付きINSERTで省略カラムにはNULLをセット
+- **SELECT**: B-Tree走査で行を取得し、WHERE条件でフィルタ、ORDER BYソート、LIMIT/OFFSETを適用し、カラム射影して結果を返却
+  - **PK等値最適化**: `WHERE id = N` の場合、`FindRowByKey` でO(log n)検索
+  - **PK範囲最適化**: `WHERE id >= A AND id <= B` の場合、`ScanRowsInRange` で範囲スキャン
+  - **集約クエリ**: SELECT句に `COUNT(*)`, `MIN(col)`, `MAX(col)`, `SUM(col)`, `AVG(col)` を検出した場合、専用の集約パスで実行
+- **UPDATE**: 削除+再挿入方式。WHERE条件で対象行を特定し、SET句の値を適用
+- **DELETE**: PK等値条件での最適化削除、フルスキャン+WHERE評価による条件付き削除、WHERE無しの全件削除に対応
+- **トランザクション**: `BEGIN` / `COMMIT` / `ROLLBACK` によるトランザクション制御。WALによるクラッシュリカバリ
 
 #### WHERE評価
 
 - `evalWhere`: AND/ORの短絡評価を実装
-- `evalComparison`: 左辺・右辺の値を解決し、型に応じた比較を実行
-- `compareValues`: INTEGER同士は数値比較、それ以外は文字列比較
+- `evalComparison`: 左辺・右辺の値を解決し、型に応じた比較を実行。NULL含む比較は常にfalse（SQL標準準拠）
+- `compareValues`: INTEGER同士は数値比較、それ以外は文字列比較。NULLは最小値として扱う
+- `IS NULL` / `IS NOT NULL`: NULLの判定
+- `LIKE` / `NOT LIKE`: `%`（0文字以上）/ `_`（1文字）ワイルドカードによるパターンマッチ（大文字小文字非区別）
 
 ### 4. Storage Engine (`internal/storage/`)
 
@@ -111,17 +135,37 @@ ASTを受け取り、Storage Engineに対して実際のデータ操作を行う
 - **ファイルモード**: OS ファイルに対してページ単位で `ReadAt`/`WriteAt`
 - **ページキャッシュ**: 一度読み込んだページはメモリに保持
 - **フラッシュ**: `Flush()` で全ダーティページをディスクに書き出し、`fsync` を実行
+- **トランザクション**: `BeginTransaction()` / `CommitTransaction()` / `RollbackTransaction()` でWALベースのトランザクション制御
+
+#### Catalog (`catalog.go`)
+
+テーブル定義の永続化を担う。ページ0をカタログページとして使用。
+
+- **シリアライズ**: テーブル名、カラム定義、ルートページ番号、NextRowIDをバイナリ形式でページ0に保存
+- **デシリアライズ**: DB再オープン時にページ0からテーブル定義を復元
+- **マジックナンバー**: `0x53514C43`（"SQLC"）で有効なカタログを識別
+
+#### WAL (`wal.go`)
+
+Write-Ahead Loggingによる障害復旧基盤。
+
+- **UNDO ログ方式**: トランザクション開始時に変更前のページイメージ（before-image）をWALファイルに保存
+- **コミットマーカー**: `0x434F4D54`（"COMT"）でトランザクションの完了を記録
+- **クラッシュリカバリ**: DB再オープン時にコミットマーカーなしのWALを検出した場合、before-imageからデータファイルを復元
+- **WALファイル名**: `database.db-wal`（データベースファイル名 + `-wal`）
 
 #### Table (`table.go`)
 
 テーブルの行データ管理とB-Tree操作のファサード。
 
 - **Schema**: テーブル名、カラム定義（名前・型）、プライマリキーインデックス
-- **Row/Value**: 行データの表現。INTEGER（int32）とTEXT（可変長文字列）をサポート
-- **シリアライズ**: Row → バイト列の変換。INTEGER は4バイト固定、TEXTは2バイト長プレフィックス + データ
-- **InsertRow**: B-Treeへの行挿入。Leafが満杯の場合は自動分割
+- **Row/Value**: 行データの表現。INTEGER（int32）、TEXT（可変長文字列）、NULLをサポート
+- **シリアライズ**: Row → バイト列の変換。各カラムにNULLフラグバイト（1バイト）を付与。INTEGER は4バイト固定、TEXTは2バイト長プレフィックス + データ
+- **InsertRow**: B-Treeへの行挿入。Leafが満杯の場合は自動分割。`sync.Pool` によるバッファ再利用
 - **ScanRows**: 最左Leafからnext-leafポインタを辿って全行を順序通りに走査
+- **ScanRowsInRange**: 指定キー範囲内の行のみを効率的にスキャン
 - **FindRowByKey**: B-Tree走査によるO(log n)のキー検索
+- **DeleteRowByKey**: B-Tree走査による特定キーの行削除
 
 #### B-Tree (`btree.go`)
 
@@ -129,17 +173,22 @@ ASTを受け取り、Storage Engineに対して実際のデータ操作を行う
 
 - **Leaf Node**: 実際の行データを格納。可変長セル（key + rowSize + rowData）
 - **Internal Node**: 子ページへのポインタとセパレータキーを格納。固定長セル（child + key）
-- **Leaf分割**: ページが満杯になると、セルを2つのLeafに分割し、親にセパレータキーを挿入
-- **ルート分割**: ルートがLeafの場合、新しいInternal Nodeをルートとして作成
+- **Leaf分割**: ページが満杯になると、セルを2つのLeafに分割し、親にセパレータキーを挿入。`sync.Pool` によるバッファ再利用で高効率化
+- **Internal Node分割**: Internal Nodeが満杯になった場合も再帰的に分割。10万件以上のデータに対応
+- **ルート分割**: ルートがLeafまたはInternal Nodeの場合、新しいInternal Nodeをルートとして作成
 - **next-leafポインタ**: Leafノード同士をリンクし、範囲スキャンを効率化
+- **セルオフセットテーブル**: 全セルのバイトオフセットを1パスO(n)で計算し、セル操作を高速化
 
 詳細なバイナリレイアウトについては [file_format.md](file_format.md) を参照。
 
 ## 制約・未実装機能
 
-- **Internal Node分割**: 未実装。Internal Nodeが満杯になるとエラー（約4万件が実用上限）
-- **DELETE / UPDATE**: 未対応
-- **ORDER BY / GROUP BY / JOIN**: 未対応
+- **JOIN**: 未対応（単一テーブルのクエリのみ）
+- **GROUP BY / HAVING**: 未対応
+- **サブクエリ**: 未対応
 - **セカンダリインデックス**: 未対応（プライマリキーのB-Treeのみ）
-- **トランザクション / WAL**: 未実装
-- **テーブルカタログの永続化**: テーブル定義はメモリ上のみ（再起動で消失）
+- **ALTER TABLE**: 未対応
+- **外部キー制約**: 未対応
+- **UNIQUE制約**: プライマリキー以外は未対応
+- **浮動小数点型**: 未対応（INTEGER と TEXT のみ）
+- **ネストトランザクション / SAVEPOINT**: 未対応

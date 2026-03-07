@@ -122,7 +122,7 @@ Go言語を用いてゼロからSQLiteライクなデータベースエンジン
   - Step 2: VMに `matchLike(text, pattern)` を実装（`%` / `_` ワイルドカード対応）。VMテスト追加。
   - Step 3: 本家SQLiteとの比較テスト（`TestCompareLike`）を追加。
 
-- [ ] **Task 22: ドキュメント更新**
+- [x] **Task 22: ドキュメント更新**
   - `docs/architecture.md` を現在の実装状態に合わせて更新。
   - `docs/file_format.md` にカタログページ（ページ0）とWALファイルのフォーマットを追記。
   - `README.md` に新しいSQL構文の使用例を追加。制約・未実装機能リストを更新。
