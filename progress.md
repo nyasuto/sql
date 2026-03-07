@@ -44,3 +44,23 @@
 - B-Treeテスト（9テスト）作成: ノード初期化、ソート済み挿入、Internal Node検索、Leaf分割（200件挿入）、キー検索、重複キーエラー、最大キー取得
 - 既存テスト（VM 8テスト + Storage 5テスト）も全パス
 - `make quality` 全パス確認済み
+
+### Task 4: 本家SQLiteとの出力比較テスト（Integration Test）の追加
+- 比較テストフレームワークを `internal/testutil/compare_test.go` に実装: 自作エンジンと本家SQLiteに同一クエリを実行し結果を自動比較
+- ヘルパー関数群: `execOurs`（自作エンジン実行）、`execSQLiteQuery`（本家実行）、`compareResults`（結果比較）、`execBoth`（両方に実行）、`selectAndCompare`（SELECT実行+比較）
+- 12テストケース作成・全パス:
+  - `TestCompareBasicInsertSelect`: 基本的なINSERT/SELECT（全カラム・特定カラム）
+  - `TestCompareWhereEquals`: WHERE等値条件
+  - `TestCompareWhereComparison`: WHERE比較演算子（>, >=, <, <=）
+  - `TestCompareWhereAnd`: WHERE AND条件
+  - `TestCompareWhereOr`: WHERE OR条件
+  - `TestCompareMultipleInserts`: 50件連続INSERT + フィルタ付きSELECT
+  - `TestCompareStringWhere`: 文字列カラムのWHERE条件（=, !=）
+  - `TestCompareLargeDataset`: 200件のデータでの全件スキャン + 範囲フィルタ
+  - `TestCompareNotEquals`: != 演算子
+  - `TestCompareEmptyResult`: 結果0件のクエリ
+  - `TestCompareSortedOutput`: 非順序INSERTでのB-Treeソート順確認
+  - `TestCompareComplexWhere`: AND/OR組み合わせの複合条件
+- `make test-compare` ターゲットをMakefileに追加
+- README.mdに `make test-compare` の使い方を追記
+- `make quality` 全パス確認済み

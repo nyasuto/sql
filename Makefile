@@ -1,10 +1,13 @@
-.PHONY: build test benchmark quality fmt lint clean
+.PHONY: build test test-compare benchmark quality fmt lint clean
 
 build:
 	go build -o bin/sqldb ./cmd/sqldb/
 
 test:
 	go test ./...
+
+test-compare:
+	go test -v -run TestCompare ./internal/testutil/
 
 benchmark:
 	go test -bench=. -benchmem ./...

@@ -22,7 +22,7 @@ Go言語を用いてゼロからSQLiteライクなデータベースエンジン
 - [x] **Task 3: B-Tree構造の実装**
   - データをB-Tree構造（Leaf Node および Internal Node）でファイルに永続化・検索できるようにエンジンを改修する。
 
-- [ ] **Task 4: 本家SQLiteとの出力比較テスト（Integration Test）の追加**
+- [x] **Task 4: 本家SQLiteとの出力比較テスト（Integration Test）の追加**
   - 全く同じ一連のSQLクエリ（テーブル作成、複数件のInsert、条件付きSelectなど）を、自作エンジンと本家のSQLiteの両方に実行させるテストを実装する。
   - 両者の実行結果（出力される行データ）が完全に一致することを自動で検証する仕組み（`make test-compare` など）を構築する。
 

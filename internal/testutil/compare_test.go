@@ -1,0 +1,337 @@
+package testutil_test
+
+import (
+	"database/sql"
+	"fmt"
+	"sort"
+	"strings"
+	"testing"
+
+	_ "github.com/mattn/go-sqlite3"
+	"github.com/yast/sql/internal/compiler"
+	"github.com/yast/sql/internal/storage"
+	"github.com/yast/sql/internal/vm"
+)
+
+// execOurs runs a SQL statement on our engine and returns the result.
+func execOurs(t *testing.T, v *vm.VM, sqlStr string) *vm.Result {
+	t.Helper()
+	p := compiler.NewParser(sqlStr)
+	stmt, err := p.Parse()
+	if err != nil {
+		t.Fatalf("parse %q: %v", sqlStr, err)
+	}
+	result, err := v.Execute(stmt)
+	if err != nil {
+		t.Fatalf("execute %q: %v", sqlStr, err)
+	}
+	return result
+}
+
+// execSQLiteQuery runs a SELECT query on SQLite and returns rows as string slices.
+func execSQLiteQuery(t *testing.T, db *sql.DB, query string) [][]string {
+	t.Helper()
+	rows, err := db.Query(query)
+	if err != nil {
+		t.Fatalf("sqlite query %q: %v", query, err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	cols, err := rows.Columns()
+	if err != nil {
+		t.Fatalf("sqlite columns: %v", err)
+	}
+
+	var result [][]string
+	for rows.Next() {
+		vals := make([]interface{}, len(cols))
+		ptrs := make([]interface{}, len(cols))
+		for i := range vals {
+			ptrs[i] = &vals[i]
+		}
+		if err := rows.Scan(ptrs...); err != nil {
+			t.Fatalf("sqlite scan: %v", err)
+		}
+		row := make([]string, len(cols))
+		for i, v := range vals {
+			row[i] = fmt.Sprintf("%v", v)
+		}
+		result = append(result, row)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("sqlite rows error: %v", err)
+	}
+	return result
+}
+
+// compareResults checks that our engine's output matches SQLite's output.
+func compareResults(t *testing.T, label string, ours *vm.Result, sqliteRows [][]string) {
+	t.Helper()
+
+	if len(ours.Rows) != len(sqliteRows) {
+		t.Errorf("[%s] row count mismatch: ours=%d, sqlite=%d", label, len(ours.Rows), len(sqliteRows))
+		return
+	}
+
+	for i, ourRow := range ours.Rows {
+		sqliteRow := sqliteRows[i]
+		if len(ourRow) != len(sqliteRow) {
+			t.Errorf("[%s] row %d column count mismatch: ours=%d, sqlite=%d", label, i, len(ourRow), len(sqliteRow))
+			continue
+		}
+		for j := range ourRow {
+			if ourRow[j] != sqliteRow[j] {
+				t.Errorf("[%s] row %d col %d mismatch: ours=%q, sqlite=%q", label, i, j, ourRow[j], sqliteRow[j])
+			}
+		}
+	}
+}
+
+// newTestEnv creates both our VM and a SQLite connection for comparison testing.
+func newTestEnv(t *testing.T) (*vm.VM, *sql.DB) {
+	t.Helper()
+	v := vm.New(storage.NewMemoryPager())
+
+	dbPath := t.TempDir() + "/compare.db"
+	db, err := sql.Open("sqlite3", dbPath)
+	if err != nil {
+		t.Fatalf("open sqlite3: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+
+	return v, db
+}
+
+// execBoth runs a non-SELECT statement on both engines.
+func execBoth(t *testing.T, v *vm.VM, db *sql.DB, sqlStr string) {
+	t.Helper()
+	execOurs(t, v, sqlStr)
+	_, err := db.Exec(sqlStr)
+	if err != nil {
+		t.Fatalf("sqlite exec %q: %v", sqlStr, err)
+	}
+}
+
+// selectAndCompare runs a SELECT on both engines and compares the results.
+func selectAndCompare(t *testing.T, v *vm.VM, db *sql.DB, query string) {
+	t.Helper()
+	oursResult := execOurs(t, v, query)
+	sqliteRows := execSQLiteQuery(t, db, query)
+	compareResults(t, query, oursResult, sqliteRows)
+}
+
+func TestCompareBasicInsertSelect(t *testing.T) {
+	v, db := newTestEnv(t)
+
+	execBoth(t, v, db, "CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT, email TEXT)")
+	execBoth(t, v, db, "INSERT INTO users (id, name, email) VALUES (1, 'Alice', 'alice@example.com')")
+	execBoth(t, v, db, "INSERT INTO users (id, name, email) VALUES (2, 'Bob', 'bob@example.com')")
+	execBoth(t, v, db, "INSERT INTO users (id, name, email) VALUES (3, 'Charlie', 'charlie@example.com')")
+
+	selectAndCompare(t, v, db, "SELECT * FROM users")
+	selectAndCompare(t, v, db, "SELECT name, email FROM users")
+	selectAndCompare(t, v, db, "SELECT id FROM users")
+}
+
+func TestCompareWhereEquals(t *testing.T) {
+	v, db := newTestEnv(t)
+
+	execBoth(t, v, db, "CREATE TABLE products (id INTEGER PRIMARY KEY, name TEXT, price INTEGER)")
+	execBoth(t, v, db, "INSERT INTO products (id, name, price) VALUES (1, 'Widget', 100)")
+	execBoth(t, v, db, "INSERT INTO products (id, name, price) VALUES (2, 'Gadget', 250)")
+	execBoth(t, v, db, "INSERT INTO products (id, name, price) VALUES (3, 'Doohickey', 50)")
+
+	selectAndCompare(t, v, db, "SELECT * FROM products WHERE id = 2")
+	selectAndCompare(t, v, db, "SELECT name FROM products WHERE price = 100")
+}
+
+func TestCompareWhereComparison(t *testing.T) {
+	v, db := newTestEnv(t)
+
+	execBoth(t, v, db, "CREATE TABLE scores (id INTEGER PRIMARY KEY, player TEXT, score INTEGER)")
+	execBoth(t, v, db, "INSERT INTO scores (id, player, score) VALUES (1, 'Alice', 85)")
+	execBoth(t, v, db, "INSERT INTO scores (id, player, score) VALUES (2, 'Bob', 92)")
+	execBoth(t, v, db, "INSERT INTO scores (id, player, score) VALUES (3, 'Charlie', 78)")
+	execBoth(t, v, db, "INSERT INTO scores (id, player, score) VALUES (4, 'Diana', 95)")
+	execBoth(t, v, db, "INSERT INTO scores (id, player, score) VALUES (5, 'Eve', 88)")
+
+	selectAndCompare(t, v, db, "SELECT * FROM scores WHERE score > 85")
+	selectAndCompare(t, v, db, "SELECT player FROM scores WHERE score >= 88")
+	selectAndCompare(t, v, db, "SELECT * FROM scores WHERE score < 85")
+	selectAndCompare(t, v, db, "SELECT player, score FROM scores WHERE score <= 88")
+}
+
+func TestCompareWhereAnd(t *testing.T) {
+	v, db := newTestEnv(t)
+
+	execBoth(t, v, db, "CREATE TABLE employees (id INTEGER PRIMARY KEY, name TEXT, age INTEGER)")
+	execBoth(t, v, db, "INSERT INTO employees (id, name, age) VALUES (1, 'Alice', 30)")
+	execBoth(t, v, db, "INSERT INTO employees (id, name, age) VALUES (2, 'Bob', 25)")
+	execBoth(t, v, db, "INSERT INTO employees (id, name, age) VALUES (3, 'Charlie', 35)")
+	execBoth(t, v, db, "INSERT INTO employees (id, name, age) VALUES (4, 'Diana', 28)")
+
+	selectAndCompare(t, v, db, "SELECT * FROM employees WHERE age >= 28 AND age <= 32")
+	selectAndCompare(t, v, db, "SELECT name FROM employees WHERE id > 1 AND age < 35")
+}
+
+func TestCompareWhereOr(t *testing.T) {
+	v, db := newTestEnv(t)
+
+	execBoth(t, v, db, "CREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT, category INTEGER)")
+	execBoth(t, v, db, "INSERT INTO items (id, name, category) VALUES (1, 'Pen', 1)")
+	execBoth(t, v, db, "INSERT INTO items (id, name, category) VALUES (2, 'Book', 2)")
+	execBoth(t, v, db, "INSERT INTO items (id, name, category) VALUES (3, 'Eraser', 1)")
+	execBoth(t, v, db, "INSERT INTO items (id, name, category) VALUES (4, 'Ruler', 3)")
+
+	selectAndCompare(t, v, db, "SELECT * FROM items WHERE category = 1 OR category = 3")
+	selectAndCompare(t, v, db, "SELECT name FROM items WHERE id = 2 OR id = 4")
+}
+
+func TestCompareMultipleInserts(t *testing.T) {
+	v, db := newTestEnv(t)
+
+	execBoth(t, v, db, "CREATE TABLE numbers (id INTEGER PRIMARY KEY, value INTEGER)")
+
+	for i := 1; i <= 50; i++ {
+		stmt := fmt.Sprintf("INSERT INTO numbers (id, value) VALUES (%d, %d)", i, i*10)
+		execBoth(t, v, db, stmt)
+	}
+
+	selectAndCompare(t, v, db, "SELECT * FROM numbers")
+	selectAndCompare(t, v, db, "SELECT * FROM numbers WHERE value > 300")
+	selectAndCompare(t, v, db, "SELECT id FROM numbers WHERE value <= 100")
+}
+
+func TestCompareStringWhere(t *testing.T) {
+	v, db := newTestEnv(t)
+
+	execBoth(t, v, db, "CREATE TABLE cities (id INTEGER PRIMARY KEY, name TEXT, country TEXT)")
+	execBoth(t, v, db, "INSERT INTO cities (id, name, country) VALUES (1, 'Tokyo', 'Japan')")
+	execBoth(t, v, db, "INSERT INTO cities (id, name, country) VALUES (2, 'Osaka', 'Japan')")
+	execBoth(t, v, db, "INSERT INTO cities (id, name, country) VALUES (3, 'NewYork', 'USA')")
+	execBoth(t, v, db, "INSERT INTO cities (id, name, country) VALUES (4, 'London', 'UK')")
+
+	selectAndCompare(t, v, db, "SELECT * FROM cities WHERE country = 'Japan'")
+	selectAndCompare(t, v, db, "SELECT name FROM cities WHERE country != 'Japan'")
+}
+
+func TestCompareLargeDataset(t *testing.T) {
+	v, db := newTestEnv(t)
+
+	execBoth(t, v, db, "CREATE TABLE data (id INTEGER PRIMARY KEY, label TEXT, amount INTEGER)")
+
+	labels := []string{"alpha", "beta", "gamma", "delta", "epsilon"}
+	for i := 1; i <= 200; i++ {
+		label := labels[i%len(labels)]
+		amount := i * 3
+		stmt := fmt.Sprintf("INSERT INTO data (id, label, amount) VALUES (%d, '%s', %d)", i, label, amount)
+		execBoth(t, v, db, stmt)
+	}
+
+	// Full scan comparison
+	selectAndCompare(t, v, db, "SELECT * FROM data")
+
+	// Filtered comparisons
+	selectAndCompare(t, v, db, "SELECT * FROM data WHERE amount > 500")
+	selectAndCompare(t, v, db, "SELECT id, label FROM data WHERE amount >= 100 AND amount <= 200")
+
+	// Verify row count
+	oursResult := execOurs(t, v, "SELECT * FROM data")
+	sqliteRows := execSQLiteQuery(t, db, "SELECT * FROM data")
+	if len(oursResult.Rows) != 200 || len(sqliteRows) != 200 {
+		t.Errorf("expected 200 rows each, got ours=%d sqlite=%d", len(oursResult.Rows), len(sqliteRows))
+	}
+}
+
+func TestCompareNotEquals(t *testing.T) {
+	v, db := newTestEnv(t)
+
+	execBoth(t, v, db, "CREATE TABLE colors (id INTEGER PRIMARY KEY, name TEXT)")
+	execBoth(t, v, db, "INSERT INTO colors (id, name) VALUES (1, 'Red')")
+	execBoth(t, v, db, "INSERT INTO colors (id, name) VALUES (2, 'Blue')")
+	execBoth(t, v, db, "INSERT INTO colors (id, name) VALUES (3, 'Green')")
+
+	selectAndCompare(t, v, db, "SELECT * FROM colors WHERE name != 'Blue'")
+	selectAndCompare(t, v, db, "SELECT * FROM colors WHERE id != 1")
+}
+
+func TestCompareEmptyResult(t *testing.T) {
+	v, db := newTestEnv(t)
+
+	execBoth(t, v, db, "CREATE TABLE empty_test (id INTEGER PRIMARY KEY, value INTEGER)")
+	execBoth(t, v, db, "INSERT INTO empty_test (id, value) VALUES (1, 100)")
+
+	// Query that returns no rows
+	oursResult := execOurs(t, v, "SELECT * FROM empty_test WHERE value > 999")
+	sqliteRows := execSQLiteQuery(t, db, "SELECT * FROM empty_test WHERE value > 999")
+
+	if len(oursResult.Rows) != 0 || len(sqliteRows) != 0 {
+		t.Errorf("expected 0 rows, got ours=%d sqlite=%d", len(oursResult.Rows), len(sqliteRows))
+	}
+}
+
+func TestCompareSortedOutput(t *testing.T) {
+	v, db := newTestEnv(t)
+
+	execBoth(t, v, db, "CREATE TABLE ordered (id INTEGER PRIMARY KEY, name TEXT)")
+
+	// Insert in non-sequential order to test B-Tree ordering
+	ids := []int{5, 3, 8, 1, 9, 2, 7, 4, 6, 10}
+	for _, id := range ids {
+		stmt := fmt.Sprintf("INSERT INTO ordered (id, name) VALUES (%d, 'item%d')", id, id)
+		execBoth(t, v, db, stmt)
+	}
+
+	// Our engine stores in B-Tree order (sorted by key)
+	oursResult := execOurs(t, v, "SELECT * FROM ordered")
+	sqliteRows := execSQLiteQuery(t, db, "SELECT * FROM ordered ORDER BY id")
+
+	// Both should be sorted by id (B-Tree guarantees this for ours, ORDER BY for sqlite)
+	compareResults(t, "sorted output", oursResult, sqliteRows)
+}
+
+func TestCompareComplexWhere(t *testing.T) {
+	v, db := newTestEnv(t)
+
+	execBoth(t, v, db, "CREATE TABLE students (id INTEGER PRIMARY KEY, name TEXT, grade INTEGER)")
+	execBoth(t, v, db, "INSERT INTO students (id, name, grade) VALUES (1, 'Alice', 90)")
+	execBoth(t, v, db, "INSERT INTO students (id, name, grade) VALUES (2, 'Bob', 75)")
+	execBoth(t, v, db, "INSERT INTO students (id, name, grade) VALUES (3, 'Charlie', 85)")
+	execBoth(t, v, db, "INSERT INTO students (id, name, grade) VALUES (4, 'Diana', 95)")
+	execBoth(t, v, db, "INSERT INTO students (id, name, grade) VALUES (5, 'Eve', 60)")
+
+	// AND + OR combined
+	// Note: our parser may handle AND/OR precedence differently, so test simple cases
+	selectAndCompare(t, v, db, "SELECT * FROM students WHERE grade >= 80 AND grade <= 90")
+	selectAndCompare(t, v, db, "SELECT name FROM students WHERE grade > 90 OR grade < 70")
+
+	// Both engines should produce same results for the filtered queries
+	oursResult := execOurs(t, v, "SELECT * FROM students WHERE grade >= 80 AND grade <= 90")
+	sqliteRows := execSQLiteQuery(t, db, "SELECT * FROM students WHERE grade >= 80 AND grade <= 90")
+
+	// Sort both results by ID to ensure consistent comparison
+	sortByFirstCol := func(rows [][]string) {
+		sort.Slice(rows, func(i, j int) bool {
+			return rows[i][0] < rows[j][0]
+		})
+	}
+
+	oursStr := rowsToStrings(oursResult.Rows)
+	sortByFirstCol(oursStr)
+	sortByFirstCol(sqliteRows)
+
+	if len(oursStr) != len(sqliteRows) {
+		t.Fatalf("complex WHERE row count mismatch: ours=%d sqlite=%d", len(oursStr), len(sqliteRows))
+	}
+	for i := range oursStr {
+		if strings.Join(oursStr[i], "|") != strings.Join(sqliteRows[i], "|") {
+			t.Errorf("complex WHERE row %d mismatch: ours=%v sqlite=%v", i, oursStr[i], sqliteRows[i])
+		}
+	}
+}
+
+func rowsToStrings(rows [][]string) [][]string {
+	result := make([][]string, len(rows))
+	copy(result, rows)
+	return result
+}

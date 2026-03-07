@@ -29,6 +29,9 @@ make build
 # テスト実行
 make test
 
+# 本家SQLiteとの出力比較テスト
+make test-compare
+
 # ベンチマーク
 make benchmark
 
