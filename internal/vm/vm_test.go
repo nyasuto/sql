@@ -800,6 +800,88 @@ func TestCountEmptyTable(t *testing.T) {
 	}
 }
 
+func TestSumAvg(t *testing.T) {
+	v := newTestVM()
+	execSQL(t, v, "CREATE TABLE t (id INTEGER PRIMARY KEY, val INTEGER)")
+	execSQL(t, v, "INSERT INTO t VALUES (1, 10)")
+	execSQL(t, v, "INSERT INTO t VALUES (2, 20)")
+	execSQL(t, v, "INSERT INTO t VALUES (3, 30)")
+
+	// SUM
+	result := execSQL(t, v, "SELECT SUM(val) FROM t")
+	if len(result.Rows) != 1 || result.Rows[0][0] != "60" {
+		t.Errorf("expected SUM(val)=60, got %v", result.Rows)
+	}
+
+	// AVG with exact integer result
+	result = execSQL(t, v, "SELECT AVG(val) FROM t")
+	if len(result.Rows) != 1 || result.Rows[0][0] != "20" {
+		t.Errorf("expected AVG(val)=20, got %v", result.Rows)
+	}
+
+	// SUM with WHERE
+	result = execSQL(t, v, "SELECT SUM(val) FROM t WHERE val > 15")
+	if len(result.Rows) != 1 || result.Rows[0][0] != "50" {
+		t.Errorf("expected SUM(val)=50, got %v", result.Rows)
+	}
+
+	// AVG with non-integer result
+	result = execSQL(t, v, "SELECT AVG(val) FROM t WHERE val > 15")
+	if len(result.Rows) != 1 || result.Rows[0][0] != "25" {
+		t.Errorf("expected AVG(val)=25, got %v", result.Rows)
+	}
+
+	// Combined aggregates
+	result = execSQL(t, v, "SELECT COUNT(*), SUM(val), AVG(val), MIN(val), MAX(val) FROM t")
+	if len(result.Rows) != 1 {
+		t.Fatalf("expected 1 row, got %d", len(result.Rows))
+	}
+	expected := []string{"3", "60", "20", "10", "30"}
+	for i, want := range expected {
+		if result.Rows[0][i] != want {
+			t.Errorf("col %d: got %s, want %s", i, result.Rows[0][i], want)
+		}
+	}
+}
+
+func TestSumAvgEmptyTable(t *testing.T) {
+	v := newTestVM()
+	execSQL(t, v, "CREATE TABLE t (id INTEGER PRIMARY KEY, val INTEGER)")
+
+	// SUM on empty table
+	result := execSQL(t, v, "SELECT SUM(val) FROM t")
+	if len(result.Rows) != 1 || result.Rows[0][0] != "" {
+		t.Errorf("expected SUM(val)=empty, got %v", result.Rows)
+	}
+
+	// AVG on empty table
+	result = execSQL(t, v, "SELECT AVG(val) FROM t")
+	if len(result.Rows) != 1 || result.Rows[0][0] != "" {
+		t.Errorf("expected AVG(val)=empty, got %v", result.Rows)
+	}
+}
+
+func TestAvgNonInteger(t *testing.T) {
+	v := newTestVM()
+	execSQL(t, v, "CREATE TABLE t (id INTEGER PRIMARY KEY, val INTEGER)")
+	execSQL(t, v, "INSERT INTO t VALUES (1, 10)")
+	execSQL(t, v, "INSERT INTO t VALUES (2, 20)")
+	execSQL(t, v, "INSERT INTO t VALUES (3, 33)")
+
+	// AVG(10,20,33) = 63/3 = 21.0 (exact)
+	result := execSQL(t, v, "SELECT AVG(val) FROM t")
+	if len(result.Rows) != 1 || result.Rows[0][0] != "21" {
+		t.Errorf("expected AVG(val)=21, got %v", result.Rows)
+	}
+
+	// Add a 4th row to make non-integer avg: (10+20+33+40)/4 = 103/4 = 25.75
+	execSQL(t, v, "INSERT INTO t VALUES (4, 40)")
+	result = execSQL(t, v, "SELECT AVG(val) FROM t")
+	if len(result.Rows) != 1 || result.Rows[0][0] != "25.75" {
+		t.Errorf("expected AVG(val)=25.75, got %v", result.Rows)
+	}
+}
+
 func TestBeginTransactionSyntax(t *testing.T) {
 	v := newTestVM()
 	execSQL(t, v, "CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT)")

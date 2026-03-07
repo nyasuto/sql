@@ -224,3 +224,12 @@
 - VM テスト追加（4テスト）: `TestCountStar`, `TestMinMax`, `TestMultipleAggregates`, `TestCountEmptyTable`
 - 本家SQLite比較テスト追加（2テスト）: `TestCompareCountStar`, `TestCompareMinMax`
 - `make quality` 全パス確認済み
+
+### Task 17: SUM / AVG 集約関数の追加
+- VM の `execSelectAggregate` に SUM / AVG ケースを追加
+  - `computeSum` ヘルパー関数: 指定カラムの全行合計を int64 で計算
+  - `SUM(col)`: フルスキャン+WHERE フィルタ後に合計値を返却。空テーブルでは空文字列
+  - `AVG(col)`: SUM / COUNT で平均を計算。整数で割り切れる場合は整数表記、それ以外は浮動小数点表記（SQLite互換）
+- VM テスト追加（3テスト）: `TestSumAvg`, `TestSumAvgEmptyTable`, `TestAvgNonInteger`
+- 本家SQLite比較テスト追加（1テスト）: `TestCompareSumAvg`
+- `make quality` 全パス確認済み

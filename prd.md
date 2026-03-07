@@ -96,7 +96,7 @@ Go言語を用いてゼロからSQLiteライクなデータベースエンジン
   - Step 2: VMに集約処理を追加。COUNT(*) は行数、MIN/MAX はフルスキャンで計算。VMテスト追加。
   - Step 3: 本家SQLiteとの比較テスト（`TestCompareCountStar`, `TestCompareMinMax`）を追加。
 
-- [ ] **Task 17: SUM / AVG 集約関数の追加**
+- [x] **Task 17: SUM / AVG 集約関数の追加**
   - Step 1: VMの集約ハンドラに SUM / AVG を追加。VMテスト追加。
   - Step 2: 本家SQLiteとの比較テスト（`TestCompareSumAvg`）を追加。
 

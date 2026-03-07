@@ -564,6 +564,30 @@ func TestCompareMinMax(t *testing.T) {
 	selectAndCompare(t, v, db, "SELECT MAX(name) FROM scores")
 }
 
+func TestCompareSumAvg(t *testing.T) {
+	v, db := newTestEnv(t)
+
+	execBoth(t, v, db, "CREATE TABLE scores (id INTEGER PRIMARY KEY, name TEXT, score INTEGER)")
+	execBoth(t, v, db, "INSERT INTO scores (id, name, score) VALUES (1, 'Alice', 85)")
+	execBoth(t, v, db, "INSERT INTO scores (id, name, score) VALUES (2, 'Bob', 92)")
+	execBoth(t, v, db, "INSERT INTO scores (id, name, score) VALUES (3, 'Charlie', 78)")
+
+	selectAndCompare(t, v, db, "SELECT SUM(score) FROM scores")
+	selectAndCompare(t, v, db, "SELECT AVG(score) FROM scores")
+	selectAndCompare(t, v, db, "SELECT SUM(score) FROM scores WHERE score > 80")
+	selectAndCompare(t, v, db, "SELECT AVG(score) FROM scores WHERE score > 80")
+
+	// Combined with other aggregates
+	selectAndCompare(t, v, db, "SELECT COUNT(*), SUM(score), AVG(score), MIN(score), MAX(score) FROM scores")
+
+	// Exact integer AVG: (10+20+30)/3 = 20
+	execBoth(t, v, db, "CREATE TABLE exact (id INTEGER PRIMARY KEY, val INTEGER)")
+	execBoth(t, v, db, "INSERT INTO exact (id, val) VALUES (1, 10)")
+	execBoth(t, v, db, "INSERT INTO exact (id, val) VALUES (2, 20)")
+	execBoth(t, v, db, "INSERT INTO exact (id, val) VALUES (3, 30)")
+	selectAndCompare(t, v, db, "SELECT SUM(val), AVG(val) FROM exact")
+}
+
 func TestCompareTransactionCommit(t *testing.T) {
 	v, db := newTestEnv(t)
 

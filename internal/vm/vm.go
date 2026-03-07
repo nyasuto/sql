@@ -405,6 +405,44 @@ func (vm *VM) execSelectAggregate(table *storage.Table, stmt *compiler.SelectSta
 			}
 			values = append(values, val)
 
+		case "SUM":
+			if len(fn.Args) != 1 {
+				return nil, fmt.Errorf("SUM requires exactly 1 argument")
+			}
+			colIdx, err := resolveAggColumn(schema, fn.Args[0])
+			if err != nil {
+				return nil, err
+			}
+			colNames = append(colNames, fmt.Sprintf("SUM(%s)", schema.Columns[colIdx].Name))
+			val := computeSum(matchedRows, colIdx)
+			if len(matchedRows) == 0 {
+				values = append(values, "")
+			} else {
+				values = append(values, strconv.FormatInt(val, 10))
+			}
+
+		case "AVG":
+			if len(fn.Args) != 1 {
+				return nil, fmt.Errorf("AVG requires exactly 1 argument")
+			}
+			colIdx, err := resolveAggColumn(schema, fn.Args[0])
+			if err != nil {
+				return nil, err
+			}
+			colNames = append(colNames, fmt.Sprintf("AVG(%s)", schema.Columns[colIdx].Name))
+			if len(matchedRows) == 0 {
+				values = append(values, "")
+			} else {
+				sum := computeSum(matchedRows, colIdx)
+				avg := float64(sum) / float64(len(matchedRows))
+				// SQLite returns integer if result is exact, float otherwise
+				if sum%int64(len(matchedRows)) == 0 {
+					values = append(values, strconv.FormatInt(int64(avg), 10))
+				} else {
+					values = append(values, strconv.FormatFloat(avg, 'f', -1, 64))
+				}
+			}
+
 		default:
 			return nil, fmt.Errorf("unknown aggregate function: %s", funcName)
 		}
@@ -456,6 +494,14 @@ func computeMinMax(rows []*storage.Row, colIdx int, isMax bool) (string, error) 
 		}
 	}
 	return formatValue(best), nil
+}
+
+func computeSum(rows []*storage.Row, colIdx int) int64 {
+	var sum int64
+	for _, row := range rows {
+		sum += int64(row.Values[colIdx].IntVal)
+	}
+	return sum
 }
 
 func sortRows(schema *storage.Schema, rows []*storage.Row, orderBy []compiler.OrderByClause) error {
