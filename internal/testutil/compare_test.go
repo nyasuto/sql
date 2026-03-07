@@ -729,3 +729,45 @@ func TestCompareLimitOffset(t *testing.T) {
 	// LIMIT 0
 	selectAndCompare(t, v, db, "SELECT * FROM t LIMIT 0")
 }
+
+func TestCompareDropTable(t *testing.T) {
+	v, db := newTestEnv(t)
+
+	execBoth(t, v, db, "CREATE TABLE t1 (id INTEGER PRIMARY KEY, name TEXT)")
+	execBoth(t, v, db, "INSERT INTO t1 VALUES (1, 'Alice')")
+	execBoth(t, v, db, "INSERT INTO t1 VALUES (2, 'Bob')")
+
+	// Verify data before drop
+	selectAndCompare(t, v, db, "SELECT * FROM t1")
+
+	// Drop the table
+	execBoth(t, v, db, "DROP TABLE t1")
+
+	// Both engines should error on accessing dropped table
+	p := compiler.NewParser("SELECT * FROM t1")
+	stmt, _ := p.Parse()
+	_, oursErr := v.Execute(stmt)
+
+	_, sqliteErr := db.Query("SELECT * FROM t1")
+
+	if oursErr == nil {
+		t.Error("expected error from our engine on dropped table")
+	}
+	if sqliteErr == nil {
+		t.Error("expected error from SQLite on dropped table")
+	}
+
+	// Recreate with different schema
+	execBoth(t, v, db, "CREATE TABLE t1 (id INTEGER PRIMARY KEY, val INTEGER)")
+	execBoth(t, v, db, "INSERT INTO t1 VALUES (10, 100)")
+	execBoth(t, v, db, "INSERT INTO t1 VALUES (20, 200)")
+
+	selectAndCompare(t, v, db, "SELECT * FROM t1")
+
+	// Drop one table while another remains
+	execBoth(t, v, db, "CREATE TABLE t2 (id INTEGER PRIMARY KEY, info TEXT)")
+	execBoth(t, v, db, "INSERT INTO t2 VALUES (1, 'hello')")
+
+	execBoth(t, v, db, "DROP TABLE t1")
+	selectAndCompare(t, v, db, "SELECT * FROM t2")
+}

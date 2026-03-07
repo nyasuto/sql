@@ -39,6 +39,8 @@ func (p *Parser) Parse() (Statement, error) {
 		return p.parseInsert()
 	case TokenCreate:
 		return p.parseCreateTable()
+	case TokenDrop:
+		return p.parseDropTable()
 	case TokenDelete:
 		return p.parseDelete()
 	case TokenUpdate:
@@ -472,6 +474,26 @@ func (p *Parser) parseFunctionCall(name string) (Expression, error) {
 	}
 
 	return &FunctionCallExpr{Name: name, Args: args}, nil
+}
+
+func (p *Parser) parseDropTable() (*DropTableStatement, error) {
+	p.nextToken() // skip DROP
+
+	if err := p.expect(TokenTable); err != nil {
+		return nil, fmt.Errorf("expected TABLE after DROP: %w", err)
+	}
+
+	if p.current.Type != TokenIdent {
+		return nil, fmt.Errorf("expected table name, got %q", p.current.Literal)
+	}
+	stmt := &DropTableStatement{TableName: p.current.Literal}
+	p.nextToken()
+
+	if p.current.Type == TokenSemicolon {
+		p.nextToken()
+	}
+
+	return stmt, nil
 }
 
 func (p *Parser) parseDelete() (*DeleteStatement, error) {

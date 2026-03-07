@@ -108,6 +108,8 @@ func (vm *VM) Execute(stmt compiler.Statement) (*Result, error) {
 		return vm.execInsert(s)
 	case *compiler.SelectStatement:
 		return vm.execSelect(s)
+	case *compiler.DropTableStatement:
+		return vm.execDropTable(s)
 	case *compiler.DeleteStatement:
 		return vm.execDelete(s)
 	case *compiler.UpdateStatement:
@@ -160,6 +162,21 @@ func (vm *VM) execCreateTable(stmt *compiler.CreateTableStatement) (*Result, err
 	}
 
 	return &Result{Message: fmt.Sprintf("Table %q created.", stmt.TableName)}, nil
+}
+
+func (vm *VM) execDropTable(stmt *compiler.DropTableStatement) (*Result, error) {
+	name := strings.ToLower(stmt.TableName)
+	if _, exists := vm.tables[name]; !exists {
+		return nil, fmt.Errorf("table %q does not exist", stmt.TableName)
+	}
+
+	delete(vm.tables, name)
+
+	if err := vm.saveCatalog(); err != nil {
+		return nil, fmt.Errorf("save catalog: %w", err)
+	}
+
+	return &Result{Message: fmt.Sprintf("Table %q dropped.", stmt.TableName)}, nil
 }
 
 func (vm *VM) execInsert(stmt *compiler.InsertStatement) (*Result, error) {

@@ -268,3 +268,13 @@
 - VM テスト追加（5テスト）: `TestInsertNullLiteral`, `TestIsNull`, `TestIsNotNull`, `TestNullComparison`, `TestInsertColumnListNullDefault`
 - 本家SQLite比較テスト追加（1テスト）: `TestCompareNullIsNull` — IS NULL, IS NOT NULL, SELECT * with NULLs, 省略カラムの NULL, NULL=NULL, AND組み合わせ
 - `make quality` 全パス確認済み
+
+### Task 20: DROP TABLE の実装
+- Lexer/Parser に `DROP` キーワードと `DropTableStatement` AST ノードを追加: `token.go`, `ast.go`, `parser.go`
+- `parseDropTable` メソッド実装: `DROP TABLE tablename` 構文の解析
+- VM に `execDropTable` 実装: テーブルカタログから除去し `saveCatalog()` で永続化
+  - 存在しないテーブルの DROP はエラーを返却
+- パーサーテスト追加（3ケース）: `TestParseDropTable` — 基本、セミコロン付き、小文字
+- VM テスト追加（3テスト）: `TestDropTable`（基本DROP+エラー確認）、`TestDropTableRecreate`（同名テーブル再作成）、`TestDropTableMultiple`（他テーブルへの影響なし）
+- 本家SQLite比較テスト追加（1テスト）: `TestCompareDropTable` — DROP後のアクセスエラー、同名再作成、別テーブルの独立性
+- `make quality` 全パス確認済み

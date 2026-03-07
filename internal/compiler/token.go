@@ -56,6 +56,7 @@ const (
 	TokenNull        // NULL
 	TokenIs          // IS
 	TokenNot         // NOT
+	TokenDrop        // DROP
 )
 
 type Token struct {
@@ -94,6 +95,7 @@ var keywords = map[string]TokenType{
 	"NULL":        TokenNull,
 	"IS":          TokenIs,
 	"NOT":         TokenNot,
+	"DROP":        TokenDrop,
 }
 
 func LookupKeyword(ident string) TokenType {

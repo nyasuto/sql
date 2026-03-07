@@ -1061,3 +1061,71 @@ func TestInsertColumnListNullDefault(t *testing.T) {
 		t.Errorf("expected id=1 for IS NULL, got %v", result.Rows)
 	}
 }
+
+// --- DROP TABLE tests ---
+
+func TestDropTable(t *testing.T) {
+	v := newTestVM()
+	execSQL(t, v, "CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT)")
+	execSQL(t, v, "INSERT INTO t VALUES (1, 'Alice')")
+
+	result := execSQL(t, v, "DROP TABLE t")
+	if result.Message == "" {
+		t.Fatal("expected message for DROP TABLE")
+	}
+
+	// Table should no longer exist
+	err := execSQLErr(t, v, "SELECT * FROM t")
+	if err == nil {
+		t.Fatal("expected error selecting from dropped table")
+	}
+
+	// DROP non-existent table should error
+	err = execSQLErr(t, v, "DROP TABLE t")
+	if err == nil {
+		t.Fatal("expected error dropping non-existent table")
+	}
+}
+
+func TestDropTableRecreate(t *testing.T) {
+	v := newTestVM()
+	execSQL(t, v, "CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT)")
+	execSQL(t, v, "INSERT INTO t VALUES (1, 'Alice')")
+	execSQL(t, v, "INSERT INTO t VALUES (2, 'Bob')")
+
+	execSQL(t, v, "DROP TABLE t")
+
+	// Recreate the same table
+	execSQL(t, v, "CREATE TABLE t (id INTEGER PRIMARY KEY, val INTEGER)")
+	execSQL(t, v, "INSERT INTO t VALUES (10, 100)")
+
+	result := execSQL(t, v, "SELECT * FROM t")
+	if len(result.Rows) != 1 {
+		t.Fatalf("expected 1 row after recreate, got %d", len(result.Rows))
+	}
+	if result.Rows[0][0] != "10" || result.Rows[0][1] != "100" {
+		t.Errorf("unexpected row: %v", result.Rows[0])
+	}
+}
+
+func TestDropTableMultiple(t *testing.T) {
+	v := newTestVM()
+	execSQL(t, v, "CREATE TABLE t1 (id INTEGER PRIMARY KEY)")
+	execSQL(t, v, "CREATE TABLE t2 (id INTEGER PRIMARY KEY)")
+	execSQL(t, v, "INSERT INTO t1 VALUES (1)")
+	execSQL(t, v, "INSERT INTO t2 VALUES (2)")
+
+	execSQL(t, v, "DROP TABLE t1")
+
+	// t1 should be gone
+	err := execSQLErr(t, v, "SELECT * FROM t1")
+	if err == nil {
+		t.Fatal("expected error selecting from dropped t1")
+	}
+
+	// t2 should still work
+	result := execSQL(t, v, "SELECT * FROM t2")
+	if len(result.Rows) != 1 || result.Rows[0][0] != "2" {
+		t.Errorf("t2 should be unaffected, got %v", result.Rows)
+	}
+}

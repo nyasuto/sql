@@ -112,7 +112,7 @@ Go言語を用いてゼロからSQLiteライクなデータベースエンジン
   - Step 2: VMでのNULL評価（`evalLiteral`, `evalWhere`, `compareValues`, `formatValue`）を実装。VMテスト追加。
   - Step 3: カラムリスト付きINSERTで省略カラムにNULLをデフォルトセット。本家SQLiteとの比較テスト追加。
 
-- [ ] **Task 20: DROP TABLE の実装**
+- [x] **Task 20: DROP TABLE の実装**
   - Step 1: `TokenDrop` を追加。`DropTableStatement` をASTに追加。`parseDropTable` を実装。パーサーテスト追加。
   - Step 2: VMに `execDropTable` を実装（テーブルカタログから除去、`saveCatalog()` で更新）。VMテスト追加。
   - Step 3: 本家SQLiteとの比較テスト（同名テーブル再作成、削除済みテーブルへのアクセスエラー）を追加。

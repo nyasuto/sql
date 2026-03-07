@@ -313,6 +313,36 @@ func TestParseNullAndIsNull(t *testing.T) {
 	}
 }
 
+func TestParseDropTable(t *testing.T) {
+	tests := []struct {
+		input     string
+		tableName string
+	}{
+		{"DROP TABLE users", "users"},
+		{"DROP TABLE users;", "users"},
+		{"drop table mytable", "mytable"},
+	}
+
+	for _, tt := range tests {
+		p := NewParser(tt.input)
+		stmt, err := p.Parse()
+		if err != nil {
+			t.Errorf("Parse(%q) error: %v", tt.input, err)
+			continue
+		}
+
+		drop, ok := stmt.(*DropTableStatement)
+		if !ok {
+			t.Errorf("Parse(%q) expected *DropTableStatement, got %T", tt.input, stmt)
+			continue
+		}
+
+		if drop.TableName != tt.tableName {
+			t.Errorf("Parse(%q) TableName = %q, want %q", tt.input, drop.TableName, tt.tableName)
+		}
+	}
+}
+
 func TestParseError(t *testing.T) {
 	tests := []string{
 		"INVALID QUERY",

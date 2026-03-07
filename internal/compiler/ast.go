@@ -85,6 +85,13 @@ type RollbackStatement struct{}
 
 func (*RollbackStatement) statementNode() {}
 
+// DropTableStatement represents DROP TABLE ...
+type DropTableStatement struct {
+	TableName string
+}
+
+func (*DropTableStatement) statementNode() {}
+
 // Expression represents a value expression.
 type Expression interface {
 	exprNode()
