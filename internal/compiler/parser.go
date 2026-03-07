@@ -38,6 +38,8 @@ func (p *Parser) Parse() (Statement, error) {
 		return p.parseCreateTable()
 	case TokenDelete:
 		return p.parseDelete()
+	case TokenUpdate:
+		return p.parseUpdate()
 	default:
 		return nil, fmt.Errorf("unexpected token: %q", p.current.Literal)
 	}
@@ -363,6 +365,61 @@ func (p *Parser) parseDelete() (*DeleteStatement, error) {
 	}
 	stmt.TableName = p.current.Literal
 	p.nextToken()
+
+	if p.current.Type == TokenWhere {
+		p.nextToken()
+		where, err := p.parseExpression()
+		if err != nil {
+			return nil, err
+		}
+		stmt.Where = where
+	}
+
+	if p.current.Type == TokenSemicolon {
+		p.nextToken()
+	}
+
+	return stmt, nil
+}
+
+func (p *Parser) parseUpdate() (*UpdateStatement, error) {
+	p.nextToken() // skip UPDATE
+
+	stmt := &UpdateStatement{}
+
+	if p.current.Type != TokenIdent {
+		return nil, fmt.Errorf("expected table name, got %q", p.current.Literal)
+	}
+	stmt.TableName = p.current.Literal
+	p.nextToken()
+
+	if err := p.expect(TokenSet); err != nil {
+		return nil, fmt.Errorf("expected SET: %w", err)
+	}
+
+	for {
+		if p.current.Type != TokenIdent {
+			return nil, fmt.Errorf("expected column name in SET clause, got %q", p.current.Literal)
+		}
+		colName := p.current.Literal
+		p.nextToken()
+
+		if err := p.expect(TokenEquals); err != nil {
+			return nil, fmt.Errorf("expected '=' in SET clause: %w", err)
+		}
+
+		val, err := p.parsePrimaryExpression()
+		if err != nil {
+			return nil, fmt.Errorf("expected value in SET clause: %w", err)
+		}
+
+		stmt.SetClauses = append(stmt.SetClauses, SetClause{Column: colName, Value: val})
+
+		if p.current.Type != TokenComma {
+			break
+		}
+		p.nextToken()
+	}
 
 	if p.current.Type == TokenWhere {
 		p.nextToken()

@@ -39,6 +39,8 @@ const (
 	TokenInteger_KW // INTEGER keyword (type)
 	TokenText       // TEXT keyword (type)
 	TokenDelete
+	TokenUpdate
+	TokenSet
 	TokenPrimaryKey // PRIMARY (used with KEY)
 	TokenKey        // KEY
 )
@@ -62,6 +64,8 @@ var keywords = map[string]TokenType{
 	"INTEGER": TokenInteger_KW,
 	"TEXT":    TokenText,
 	"DELETE":  TokenDelete,
+	"UPDATE":  TokenUpdate,
+	"SET":     TokenSet,
 	"PRIMARY": TokenPrimaryKey,
 	"KEY":     TokenKey,
 }

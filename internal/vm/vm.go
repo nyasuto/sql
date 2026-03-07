@@ -43,6 +43,8 @@ func (vm *VM) Execute(stmt compiler.Statement) (*Result, error) {
 		return vm.execSelect(s)
 	case *compiler.DeleteStatement:
 		return vm.execDelete(s)
+	case *compiler.UpdateStatement:
+		return vm.execUpdate(s)
 	default:
 		return nil, fmt.Errorf("unsupported statement type: %T", stmt)
 	}
@@ -447,6 +449,85 @@ func (vm *VM) execDelete(stmt *compiler.DeleteStatement) (*Result, error) {
 	}
 
 	return &Result{Message: fmt.Sprintf("%d row(s) deleted.", deleted)}, nil
+}
+
+func (vm *VM) execUpdate(stmt *compiler.UpdateStatement) (*Result, error) {
+	name := strings.ToLower(stmt.TableName)
+	table, exists := vm.tables[name]
+	if !exists {
+		return nil, fmt.Errorf("table %q does not exist", stmt.TableName)
+	}
+
+	schema := table.Schema
+
+	// Resolve SET clause column indices and values
+	type setEntry struct {
+		colIdx int
+		expr   compiler.Expression
+	}
+	var sets []setEntry
+	for _, sc := range stmt.SetClauses {
+		idx := findColumn(schema, sc.Column)
+		if idx < 0 {
+			return nil, fmt.Errorf("unknown column %q in SET clause", sc.Column)
+		}
+		sets = append(sets, setEntry{colIdx: idx, expr: sc.Value})
+	}
+
+	// Collect rows to update
+	type updateTarget struct {
+		oldKey uint32
+		row    *storage.Row
+	}
+	var targets []updateTarget
+
+	allRows, err := table.ScanRows()
+	if err != nil {
+		return nil, fmt.Errorf("scan: %w", err)
+	}
+
+	for _, row := range allRows {
+		if stmt.Where != nil {
+			match, err := evalWhere(schema, row, stmt.Where)
+			if err != nil {
+				return nil, err
+			}
+			if !match {
+				continue
+			}
+		}
+		oldKey := uint32(row.Values[schema.PrimaryKey].IntVal)
+		// Clone the row
+		cloned := &storage.Row{Values: make([]storage.Value, len(row.Values))}
+		copy(cloned.Values, row.Values)
+		targets = append(targets, updateTarget{oldKey: oldKey, row: cloned})
+	}
+
+	// Apply updates: delete old row, apply SET values, re-insert
+	updated := 0
+	for _, t := range targets {
+		// Apply SET values to the cloned row
+		for _, s := range sets {
+			val, err := evalLiteral(s.expr, schema.Columns[s.colIdx].Type)
+			if err != nil {
+				return nil, err
+			}
+			t.row.Values[s.colIdx] = val
+		}
+
+		// Delete old row
+		if err := table.DeleteRowByKey(t.oldKey); err != nil {
+			return nil, fmt.Errorf("update delete: %w", err)
+		}
+
+		// Re-insert with updated values
+		if err := table.InsertRow(t.row); err != nil {
+			return nil, fmt.Errorf("update insert: %w", err)
+		}
+		updated++
+	}
+
+	return &Result{Message: fmt.Sprintf("%d row(s) updated.", updated)}, nil
 }
 
 func formatValue(v storage.Value) string {

@@ -114,3 +114,16 @@
 - VM テスト追加（3テスト）: `TestDeleteByPrimaryKey`, `TestDeleteByCondition`, `TestDeleteAll`
 - 本家SQLite比較テスト追加（4テスト）: `TestCompareDeleteByPrimaryKey`, `TestCompareDeleteByCondition`, `TestCompareDeleteAll`, `TestCompareDeleteAndReinsert`
 - `make quality` 全パス確認済み
+
+### Task 10: UPDATE 文の実装
+- Lexer/Parser に `UPDATE` / `SET` キーワードと `UpdateStatement` AST ノードを追加: `token.go`, `ast.go`, `parser.go`
+- `SetClause` 構造体を追加: カラム名と値のペアを表現
+- `parseUpdate` メソッド実装: `UPDATE table SET col = val [, col = val ...] [WHERE ...]` 構文の解析
+- VM に `execUpdate` 実装: 削除+再挿入方式によるUPDATE
+  - フルスキャン+WHERE評価で対象行を特定
+  - SET句の各カラムに新しい値を適用
+  - 旧行を `DeleteRowByKey` で削除し、更新済み行を `InsertRow` で再挿入
+  - WHERE無しの全件更新にも対応
+- VM テスト追加（4テスト）: `TestUpdateByPrimaryKey`, `TestUpdateMultipleColumns`, `TestUpdateByCondition`, `TestUpdateAll`
+- 本家SQLite比較テスト追加（4テスト）: `TestCompareUpdateByPrimaryKey`, `TestCompareUpdateMultipleColumns`, `TestCompareUpdateByCondition`, `TestCompareUpdateAll`
+- `make quality` 全パス確認済み

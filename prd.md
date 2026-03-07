@@ -58,7 +58,7 @@ Go言語を用いてゼロからSQLiteライクなデータベースエンジン
   - B-Tree からのセル削除ロジック（Leaf Node内のセル除去とバイトシフト）を実装する。
   - 本家SQLiteとの出力比較テストを追加する。
 
-- [ ] **Task 10: UPDATE 文の実装**
+- [x] **Task 10: UPDATE 文の実装**
   - Lexer/Parser に `UPDATE table SET col = val WHERE ...` の対応を追加する。
   - VM に `execUpdate` を実装する。
   - 行の上書き（削除+再挿入、またはin-place更新）を実装する。

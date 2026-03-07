@@ -176,6 +176,88 @@ func TestMultipleInserts(t *testing.T) {
 	}
 }
 
+func TestUpdateByPrimaryKey(t *testing.T) {
+	v := newTestVM()
+	execSQL(t, v, "CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT, val INTEGER)")
+	execSQL(t, v, "INSERT INTO t VALUES (1, 'a', 10)")
+	execSQL(t, v, "INSERT INTO t VALUES (2, 'b', 20)")
+	execSQL(t, v, "INSERT INTO t VALUES (3, 'c', 30)")
+
+	result := execSQL(t, v, "UPDATE t SET name = 'updated' WHERE id = 2")
+	if result.Message != "1 row(s) updated." {
+		t.Errorf("expected '1 row(s) updated.', got %q", result.Message)
+	}
+
+	sel := execSQL(t, v, "SELECT * FROM t")
+	if len(sel.Rows) != 3 {
+		t.Fatalf("expected 3 rows, got %d", len(sel.Rows))
+	}
+	// Row with id=2 should have updated name but same val
+	if sel.Rows[1][1] != "updated" || sel.Rows[1][2] != "20" {
+		t.Errorf("unexpected row: %v", sel.Rows[1])
+	}
+}
+
+func TestUpdateMultipleColumns(t *testing.T) {
+	v := newTestVM()
+	execSQL(t, v, "CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT, val INTEGER)")
+	execSQL(t, v, "INSERT INTO t VALUES (1, 'a', 10)")
+	execSQL(t, v, "INSERT INTO t VALUES (2, 'b', 20)")
+
+	result := execSQL(t, v, "UPDATE t SET name = 'x', val = 99 WHERE id = 1")
+	if result.Message != "1 row(s) updated." {
+		t.Errorf("expected '1 row(s) updated.', got %q", result.Message)
+	}
+
+	sel := execSQL(t, v, "SELECT * FROM t WHERE id = 1")
+	if sel.Rows[0][1] != "x" || sel.Rows[0][2] != "99" {
+		t.Errorf("unexpected row: %v", sel.Rows[0])
+	}
+}
+
+func TestUpdateByCondition(t *testing.T) {
+	v := newTestVM()
+	execSQL(t, v, "CREATE TABLE t (id INTEGER PRIMARY KEY, val INTEGER)")
+	for i := 1; i <= 5; i++ {
+		execSQL(t, v, fmt.Sprintf("INSERT INTO t VALUES (%d, %d)", i, i*10))
+	}
+
+	result := execSQL(t, v, "UPDATE t SET val = 0 WHERE val > 30")
+	if result.Message != "2 row(s) updated." {
+		t.Errorf("expected '2 row(s) updated.', got %q", result.Message)
+	}
+
+	sel := execSQL(t, v, "SELECT * FROM t")
+	for _, row := range sel.Rows {
+		id := row[0]
+		val := row[1]
+		if id == "4" || id == "5" {
+			if val != "0" {
+				t.Errorf("id=%s should have val=0, got %s", id, val)
+			}
+		}
+	}
+}
+
+func TestUpdateAll(t *testing.T) {
+	v := newTestVM()
+	execSQL(t, v, "CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT)")
+	execSQL(t, v, "INSERT INTO t VALUES (1, 'a')")
+	execSQL(t, v, "INSERT INTO t VALUES (2, 'b')")
+
+	result := execSQL(t, v, "UPDATE t SET name = 'all'")
+	if result.Message != "2 row(s) updated." {
+		t.Errorf("expected '2 row(s) updated.', got %q", result.Message)
+	}
+
+	sel := execSQL(t, v, "SELECT * FROM t")
+	for _, row := range sel.Rows {
+		if row[1] != "all" {
+			t.Errorf("expected 'all', got %s", row[1])
+		}
+	}
+}
+
 func itoa(i int) string {
 	return fmt.Sprintf("%d", i)
 }

@@ -46,6 +46,21 @@ type DeleteStatement struct {
 
 func (*DeleteStatement) statementNode() {}
 
+// SetClause represents a single SET assignment (e.g., col = val).
+type SetClause struct {
+	Column string
+	Value  Expression
+}
+
+// UpdateStatement represents UPDATE table SET col = val [WHERE ...]
+type UpdateStatement struct {
+	TableName  string
+	SetClauses []SetClause
+	Where      Expression
+}
+
+func (*UpdateStatement) statementNode() {}
+
 // Expression represents a value expression.
 type Expression interface {
 	exprNode()

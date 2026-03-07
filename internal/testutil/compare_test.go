@@ -423,6 +423,58 @@ func TestCompareDeleteAndReinsert(t *testing.T) {
 	selectAndCompare(t, v, db, "SELECT * FROM data")
 }
 
+func TestCompareUpdateByPrimaryKey(t *testing.T) {
+	v, db := newTestEnv(t)
+
+	execBoth(t, v, db, "CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT, age INTEGER)")
+	execBoth(t, v, db, "INSERT INTO users (id, name, age) VALUES (1, 'Alice', 30)")
+	execBoth(t, v, db, "INSERT INTO users (id, name, age) VALUES (2, 'Bob', 25)")
+	execBoth(t, v, db, "INSERT INTO users (id, name, age) VALUES (3, 'Charlie', 35)")
+
+	execBoth(t, v, db, "UPDATE users SET name = 'Updated' WHERE id = 2")
+	selectAndCompare(t, v, db, "SELECT * FROM users")
+
+	execBoth(t, v, db, "UPDATE users SET age = 99 WHERE id = 1")
+	selectAndCompare(t, v, db, "SELECT * FROM users")
+}
+
+func TestCompareUpdateMultipleColumns(t *testing.T) {
+	v, db := newTestEnv(t)
+
+	execBoth(t, v, db, "CREATE TABLE products (id INTEGER PRIMARY KEY, name TEXT, price INTEGER)")
+	execBoth(t, v, db, "INSERT INTO products (id, name, price) VALUES (1, 'Apple', 100)")
+	execBoth(t, v, db, "INSERT INTO products (id, name, price) VALUES (2, 'Banana', 200)")
+	execBoth(t, v, db, "INSERT INTO products (id, name, price) VALUES (3, 'Cherry', 300)")
+
+	execBoth(t, v, db, "UPDATE products SET name = 'Grape', price = 500 WHERE id = 2")
+	selectAndCompare(t, v, db, "SELECT * FROM products")
+}
+
+func TestCompareUpdateByCondition(t *testing.T) {
+	v, db := newTestEnv(t)
+
+	execBoth(t, v, db, "CREATE TABLE scores (id INTEGER PRIMARY KEY, name TEXT, score INTEGER)")
+	for i := 1; i <= 10; i++ {
+		stmt := fmt.Sprintf("INSERT INTO scores (id, name, score) VALUES (%d, 'student%d', %d)", i, i, i*10)
+		execBoth(t, v, db, stmt)
+	}
+
+	execBoth(t, v, db, "UPDATE scores SET score = 0 WHERE score > 70")
+	selectAndCompare(t, v, db, "SELECT * FROM scores")
+}
+
+func TestCompareUpdateAll(t *testing.T) {
+	v, db := newTestEnv(t)
+
+	execBoth(t, v, db, "CREATE TABLE items (id INTEGER PRIMARY KEY, label TEXT)")
+	execBoth(t, v, db, "INSERT INTO items (id, label) VALUES (1, 'a')")
+	execBoth(t, v, db, "INSERT INTO items (id, label) VALUES (2, 'b')")
+	execBoth(t, v, db, "INSERT INTO items (id, label) VALUES (3, 'c')")
+
+	execBoth(t, v, db, "UPDATE items SET label = 'same'")
+	selectAndCompare(t, v, db, "SELECT * FROM items")
+}
+
 func rowsToStrings(rows [][]string) [][]string {
 	result := make([][]string, len(rows))
 	copy(result, rows)
