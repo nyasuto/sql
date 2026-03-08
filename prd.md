@@ -126,3 +126,80 @@ Go言語を用いてゼロからSQLiteライクなデータベースエンジン
   - `docs/architecture.md` を現在の実装状態に合わせて更新。
   - `docs/file_format.md` にカタログページ（ページ0）とWALファイルのフォーマットを追記。
   - `README.md` に新しいSQL構文の使用例を追加。制約・未実装機能リストを更新。
+
+### Phase 8: 式評価・SQL構文拡充
+
+- [ ] **Task 23: 算術式・式評価の実装** ([#1](https://github.com/nyasuto/sql/issues/1))
+  - Step 1: Lexer/ASTに算術演算子トークン（`+`, `-`, `*`, `/`, `%`）を追加。
+  - Step 2: Parserに Pratt parser 方式の演算子優先順位解析を導入（`*`/`/`/`%` > `+`/`-` > 比較 > `AND` > `OR`）。パーサーテスト追加。
+  - Step 3: VMの式評価で算術 `BinaryExpr` を評価（INTEGER同士の演算、ゼロ除算エラー）。VMテスト追加。
+  - Step 4: 本家SQLiteとの比較テスト（`TestCompareArithmetic`）を追加。
+
+- [ ] **Task 24: SELECT AS（エイリアス）の実装** ([#2](https://github.com/nyasuto/sql/issues/2))
+  - Step 1: `SelectColumn` 構造体を追加（`{Expr, Alias}`）。`SelectStatement.Columns` の型を変更。`expr [AS alias]` を解析。パーサーテスト追加。
+  - Step 2: VMの `Result` カラム名にエイリアスを使用。VMテスト追加。
+  - Step 3: 本家SQLiteとの比較テスト（`TestCompareSelectAlias`）を追加。
+
+- [ ] **Task 25: DISTINCT の実装** ([#3](https://github.com/nyasuto/sql/issues/3))
+  - Step 1: `SelectStatement` に `Distinct bool` を追加。`DISTINCT` キーワード追加。パーサーテスト追加。
+  - Step 2: VMでWHERE/ORDER BY適用後にハッシュベースの重複除去。VMテスト追加。
+  - Step 3: 本家SQLiteとの比較テスト（`TestCompareDistinct`）を追加。
+
+- [ ] **Task 33: IN / NOT IN / BETWEEN 演算子の実装** ([#11](https://github.com/nyasuto/sql/issues/11))
+  - Step 1: `InExpr`（カラム、値リスト、NOTフラグ）と `BetweenExpr`（カラム、下限、上限、NOTフラグ）をASTに追加。
+  - Step 2: `IN`, `BETWEEN` キーワード追加。`expr [NOT] IN (val1, ...)` と `expr [NOT] BETWEEN low AND high` を解析。パーサーテスト追加。
+  - Step 3: VMの `evalWhere` に IN / BETWEEN ケースを追加。VMテスト追加。
+  - Step 4: 本家SQLiteとの比較テスト（`TestCompareInBetween`）を追加。
+
+### Phase 9: GROUP BY / HAVING
+
+- [ ] **Task 26: GROUP BY の実装** ([#4](https://github.com/nyasuto/sql/issues/4))
+  - 前提: Task 23（式評価）完了
+  - Step 1: `GROUP` キーワード追加。`SelectStatement` に `GroupBy []Expression` を追加。`GROUP BY col1, col2` を解析。パーサーテスト追加。
+  - Step 2: VMに `execSelectGroupBy` を追加。フルスキャン → WHEREフィルタ → GROUP BYキーでマップ分類 → 各グループで集約関数適用。VMテスト追加。
+  - Step 3: 本家SQLiteとの比較テスト（`TestCompareGroupBy`）を追加。
+
+- [ ] **Task 27: HAVING の実装** ([#5](https://github.com/nyasuto/sql/issues/5))
+  - 前提: Task 26（GROUP BY）完了
+  - Step 1: `HAVING` キーワード追加。`SelectStatement` に `Having Expression` を追加。`HAVING expr` を解析。パーサーテスト追加。
+  - Step 2: VMの `execSelectGroupBy` 内でGROUP BY集約後にHAVING条件でフィルタリング。VMテスト追加。
+  - Step 3: 本家SQLiteとの比較テスト（`TestCompareHaving`）を追加。
+
+### Phase 10: セカンダリインデックス（非PKフィルタ 6.1倍遅い問題の解決）
+
+- [ ] **Task 28: CREATE INDEX — セカンダリインデックス基盤** ([#6](https://github.com/nyasuto/sql/issues/6))
+  - Step 1: `CreateIndexStatement` をAST追加。`CREATE INDEX idx ON table(col1, col2)` を解析。パーサーテスト追加。
+  - Step 2: `internal/storage/index.go` を新規作成。セカンダリインデックス用B-Tree（キー=カラム値、値=PK）。`Index.Insert` / `Index.Find` メソッド。テスト追加。
+  - Step 3: カタログにインデックスエントリを追加。VMの `execCreateIndex` で既存データからインデックス構築。VMテスト追加。
+
+- [ ] **Task 29: セカンダリインデックスの書き込み連動** ([#7](https://github.com/nyasuto/sql/issues/7))
+  - 前提: Task 28 完了
+  - Step 1: `execInsert` でINSERT後に全インデックスにエントリ追加。テスト追加。
+  - Step 2: `execDelete` でDELETE時にインデックスからもエントリ削除。テスト追加。
+  - Step 3: `execUpdate` のDELETE+INSERT方式でインデックス連動更新。テスト追加。
+
+- [ ] **Task 30: セカンダリインデックスを使ったクエリ最適化** ([#8](https://github.com/nyasuto/sql/issues/8))
+  - 前提: Task 29 完了
+  - Step 1: `chooseIndex` 関数でWHERE句の等値条件とインデックスカラムの一致を検出。
+  - Step 2: インデックスB-TreeからPKリスト取得 → `FindRowByKey` で行データ取得。テスト追加。
+  - Step 3: ベンチマーク追加（非PKインデックス有り/なし比較）。`docs/benchmark_report.md` 更新。
+  - Step 4: 本家SQLiteとの比較テスト（`TestCompareSecondaryIndex`）を追加。
+
+### Phase 11: JOIN
+
+- [ ] **Task 31: INNER JOIN の実装** ([#9](https://github.com/nyasuto/sql/issues/9))
+  - Step 1: `JOIN`, `INNER`, `ON` キーワード追加。`JoinClause` 構造体追加。`IdentExpr` にテーブル修飾（`t.col`）対応。パーサーテスト追加。
+  - Step 2: VMに `execSelectJoin`（Nested Loop Join）を追加。ON条件で結合判定。VMテスト追加。
+  - Step 3: 本家SQLiteとの比較テスト（`TestCompareInnerJoin`）を追加。
+
+- [ ] **Task 32: LEFT JOIN の実装** ([#10](https://github.com/nyasuto/sql/issues/10))
+  - 前提: Task 31（INNER JOIN）完了
+  - Step 1: `LEFT`, `OUTER` キーワード追加。`LEFT [OUTER] JOIN` を解析。パーサーテスト追加。
+  - Step 2: VMの `execSelectJoin` にLEFT JOINロジック追加（マッチなし行は右側NULL）。VMテスト追加。
+  - Step 3: 本家SQLiteとの比較テスト（`TestCompareLeftJoin`）を追加。
+
+### Phase 12: 最終検証
+
+- [ ] **Task 34: ベンチマーク再計測とドキュメント更新** ([#12](https://github.com/nyasuto/sql/issues/12))
+  - Step 1: `make benchmark` で全ベンチマークを実行。特に非PKフィルタのインデックス有無による性能差を計測。
+  - Step 2: `docs/benchmark_report.md`, `docs/architecture.md`, `docs/file_format.md`, `README.md` を更新。
