@@ -36,6 +36,9 @@ make build
 # テスト実行
 make test
 
+# 強制終了やデータ消失の再現テストだけを実行
+make test-safety
+
 # 本家SQLiteとの出力比較テスト
 make test-compare
 

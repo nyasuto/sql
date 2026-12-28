@@ -180,6 +180,9 @@ func TestFailedCommitIsRestoredOnReopen(t *testing.T) {
 	if _, err := os.Stat(WALFilename(path)); err != nil {
 		t.Errorf("WAL must be kept: %v", err)
 	}
+	if records, err := RecoverWAL(path); err != nil || records == nil {
+		t.Errorf("WAL must not be marked as committed: records %v, err %v", records, err)
+	}
 	if err := p.Close(); err != nil {
 		t.Fatal(err)
 	}
