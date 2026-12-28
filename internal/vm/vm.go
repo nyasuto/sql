@@ -6,8 +6,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/yast/sql/internal/compiler"
-	"github.com/yast/sql/internal/storage"
+	"github.com/nyasuto/sql/internal/compiler"
+	"github.com/nyasuto/sql/internal/storage"
 )
 
 // Result represents the output of a SQL statement execution.

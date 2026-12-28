@@ -8,9 +8,9 @@ import (
 	"testing"
 
 	_ "github.com/mattn/go-sqlite3"
-	"github.com/yast/sql/internal/compiler"
-	"github.com/yast/sql/internal/storage"
-	"github.com/yast/sql/internal/vm"
+	"github.com/nyasuto/sql/internal/compiler"
+	"github.com/nyasuto/sql/internal/storage"
+	"github.com/nyasuto/sql/internal/vm"
 )
 
 // execOurs runs a SQL statement on our engine and returns the result.

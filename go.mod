@@ -1,4 +1,4 @@
-module github.com/yast/sql
+module github.com/nyasuto/sql
 
 go 1.25.0
 
