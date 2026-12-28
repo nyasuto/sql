@@ -5,9 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -57,6 +59,22 @@ func TestSafetyForeignFile(t *testing.T) {
 	}
 }
 
+// TestOpenCorruptCatalog opens the file twice, since a failed Open must not
+// keep it locked.
+func TestOpenCorruptCatalog(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "a.db")
+	data := bytes.Repeat([]byte{0xff}, 4096)
+	copy(data, "CLQS") // the magic number, then a huge number of tables
+	if err := os.WriteFile(path, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if _, err := Open(path); err == nil || !strings.Contains(err.Error(), "catalog corrupt") {
+			t.Errorf("err = %v, want one about the catalog", err)
+		}
+	}
+}
+
 // TestSafetyTooManyTables creates tables until the catalog page is full, with
 // names of different lengths so that every field meets the end of the page.
 func TestSafetyTooManyTables(t *testing.T) {
@@ -89,9 +107,51 @@ func TestSafetyWhereComparesAsColumnType(t *testing.T) {
 }
 
 func TestSafetyNullPrimaryKey(t *testing.T) {
-	db := openMemory(t, "CREATE TABLE t (id INTEGER PRIMARY KEY, s TEXT)")
-	if _, err := db.Exec("INSERT INTO t (s) VALUES ('no id')"); err == nil {
-		t.Error("a row without a primary key was stored as key 0")
+	db := openMemory(t, "CREATE TABLE t (id INTEGER PRIMARY KEY, s TEXT)", "INSERT INTO t VALUES (1, 'x')")
+	for _, query := range []string{"INSERT INTO t (s) VALUES ('no id')", "UPDATE t SET id = NULL"} {
+		if _, err := db.Exec(query); err == nil {
+			t.Errorf("%s: a row without a primary key was stored as key 0", query)
+		}
+	}
+}
+
+// TestSafetyUnknownColumn: a misspelt condition must not look like "no rows",
+// even if no row had to be read.
+func TestSafetyUnknownColumn(t *testing.T) {
+	db := openMemory(t, "CREATE TABLE t (id INTEGER PRIMARY KEY, n INTEGER)")
+	for _, where := range []string{"nosuch = 1", "id = 100 AND nosuch = 1", "nosuch IS NULL OR n = 1", "n LIKE nosuch", "nosuch IS NOT NULL"} {
+		if _, err := db.Exec("DELETE FROM t WHERE " + where); err == nil || !strings.Contains(err.Error(), "nosuch") {
+			t.Errorf("%s: err = %v, want one about the column", where, err)
+		}
+	}
+}
+
+// TestSafetyReopenWhileForking reopens a database while other goroutines start
+// processes, which hold copies of its lock for a moment.
+func TestSafetyReopenWhileForking(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "a.db")
+	stop := make(chan struct{})
+	var started sync.WaitGroup
+	started.Go(func() {
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+				_ = exec.Command(os.Args[0], "-test.run=^$").Run()
+			}
+		}
+	})
+	defer started.Wait()
+	defer close(stop)
+	for end := time.Now().Add(500 * time.Millisecond); time.Now().Before(end); {
+		db, err := Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Close(); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 
@@ -124,6 +184,10 @@ func TestErrorHidesValue(t *testing.T) {
 	db := openMemory(t, "CREATE TABLE t (id INTEGER PRIMARY KEY, n INTEGER)")
 	_, err := db.Exec("INSERT INTO t VALUES (1, ?)", "secret-token")
 	if err == nil || strings.Contains(err.Error(), "secret-token") || !strings.Contains(err.Error(), `"n"`) {
+		t.Errorf("err = %v, want one that names the column but not the value", err)
+	}
+	_, err = db.Exec("INSERT INTO t VALUES (1, ?)", "4111111111111111")
+	if err == nil || strings.Contains(err.Error(), "4111") || !strings.Contains(err.Error(), `"n"`) {
 		t.Errorf("err = %v, want one that names the column but not the value", err)
 	}
 }
@@ -161,6 +225,15 @@ func TestSafetyCommitFailsBeforeWriting(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := db.Exec("INSERT INTO t VALUES (1)"); err == nil {
+		t.Fatal("expected the commit to fail")
+	}
+	// Exec would hide a Tx.Commit that does not end the transaction.
+	tx, err := db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustExec(t, tx, "INSERT INTO t VALUES (1)")
+	if err := tx.Commit(); err == nil {
 		t.Fatal("expected the commit to fail")
 	}
 	if err := os.Remove(wal); err != nil {

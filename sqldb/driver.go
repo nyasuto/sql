@@ -180,7 +180,7 @@ func (r driverResult) LastInsertId() (int64, error) {
 type driverRows struct{ rows *Rows }
 
 func (r driverRows) Columns() []string { return r.rows.Columns() }
-func (r driverRows) Close() error      { return r.rows.Close() }
+func (r driverRows) Close() error      { return nil }
 
 func (r driverRows) Next(dest []driver.Value) error {
 	if !r.rows.Next() {

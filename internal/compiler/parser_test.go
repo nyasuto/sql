@@ -457,25 +457,25 @@ func TestSafetyParseRejectsMalformedStatement(t *testing.T) {
 	}
 }
 
+// TestParseReservedNames lists the words again, so that none is dropped from
+// reserved without becoming a keyword.
 func TestParseReservedNames(t *testing.T) {
-	for _, sql := range []string{
-		"CREATE TABLE t (id INTEGER, group TEXT)",
-		"CREATE TABLE t (Index TEXT)",
-		"CREATE TABLE join (id INTEGER)",
-	} {
-		if _, err := NewParser(sql).Parse(); err == nil || !strings.Contains(err.Error(), "reserved") {
-			t.Errorf("Parse(%q) error = %v, want one about a reserved name", sql, err)
+	words := []string{
+		"as", "between", "distinct", "group", "having", "in", "index", "inner", "join", "left", "on", "outer",
+	}
+	for _, word := range words {
+		for _, sql := range []string{"CREATE TABLE t (id INTEGER, " + word + " TEXT)", "CREATE TABLE " + word + " (id INTEGER)"} {
+			if _, err := NewParser(sql).Parse(); err == nil {
+				t.Errorf("Parse(%q): expected an error", sql)
+			}
 		}
 	}
-	// A database written by an earlier version may have such columns.
-	for _, sql := range []string{"SELECT group FROM t WHERE index = 1", "DROP TABLE join"} {
-		if _, err := NewParser(sql).Parse(); err != nil {
-			t.Errorf("Parse(%q): %v", sql, err)
-		}
-	}
+	// A database written by an earlier version may have such names.
 	for word := range reserved {
-		if LookupKeyword(word) != TokenIdent {
-			t.Errorf("%s is a keyword now and need not be reserved", word)
+		for _, sql := range []string{"SELECT " + word + " FROM t WHERE " + word + " = 1", "DROP TABLE " + word} {
+			if _, err := NewParser(sql).Parse(); err != nil {
+				t.Errorf("Parse(%q): %v", sql, err)
+			}
 		}
 	}
 }

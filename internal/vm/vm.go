@@ -250,6 +250,11 @@ func (vm *VM) execInsert(stmt *compiler.InsertStatement) (*Result, error) {
 		}
 	}
 
+	if schema.PrimaryKey >= 0 {
+		if err := checkPrimaryKey(schema, row.Values[schema.PrimaryKey]); err != nil {
+			return nil, err
+		}
+	}
 	if err := table.InsertRow(row); err != nil {
 		return nil, fmt.Errorf("insert: %w", err)
 	}
@@ -537,11 +542,26 @@ func sortRows(schema *storage.Schema, rows []*storage.Row, orderBy []compiler.Or
 // this is the place to add access paths such as indexes. An access path only
 // narrows down the rows to read; where is still evaluated on each of them.
 func matchRows(table *storage.Table, where compiler.Expression) ([]*storage.Row, error) {
+	// Otherwise a misspelt name goes unnoticed as long as no row is read.
+	if err := checkColumns(table.Schema, where); err != nil {
+		return nil, err
+	}
+
 	var candidates []*storage.Row
 	var err error
-	if minKey, maxKey, ok := primaryKeyRange(table.Schema, where); ok {
+	minKey, maxKey, ok := primaryKeyRange(table.Schema, where)
+	switch {
+	case ok && minKey == maxKey:
+		var row *storage.Row
+		row, err = table.FindRowByKey(minKey)
+		if err == nil {
+			candidates = []*storage.Row{row}
+		} else if errors.Is(err, storage.ErrKeyNotFound) {
+			err = nil
+		}
+	case ok:
 		candidates, err = table.ScanRowsInRange(minKey, maxKey)
-	} else {
+	default:
 		candidates, err = table.ScanRows()
 	}
 	if err != nil {
@@ -562,6 +582,25 @@ func matchRows(table *storage.Table, where compiler.Expression) ([]*storage.Row,
 		}
 	}
 	return matched, nil
+}
+
+// checkColumns returns an error if expr names a column that does not exist.
+func checkColumns(schema *storage.Schema, expr compiler.Expression) error {
+	switch e := expr.(type) {
+	case *compiler.IdentExpr:
+		if findColumn(schema, e.Name) < 0 {
+			return fmt.Errorf("unknown column %q", e.Name)
+		}
+	case *compiler.BinaryExpr:
+		return errors.Join(checkColumns(schema, e.Left), checkColumns(schema, e.Right))
+	case *compiler.LikeExpr:
+		return errors.Join(checkColumns(schema, e.Expr), checkColumns(schema, e.Pattern))
+	case *compiler.IsNullExpr:
+		return checkColumns(schema, e.Expr)
+	case *compiler.IsNotNullExpr:
+		return checkColumns(schema, e.Expr)
+	}
+	return nil
 }
 
 // primaryKeyRange returns keys between which every row matching where must be,
@@ -723,6 +762,16 @@ func evalLiteral(expr compiler.Expression, col storage.ColumnSchema) (storage.Va
 	return storage.Value{Type: col.Type, IntVal: int32(n)}, nil
 }
 
+// checkPrimaryKey rejects NULL, which would be stored under the same key as 0.
+// Rows that an earlier version stored that way can still be read, updated and
+// deleted.
+func checkPrimaryKey(schema *storage.Schema, value storage.Value) error {
+	if value.IsNull {
+		return fmt.Errorf("primary key %q cannot be NULL", schema.Columns[schema.PrimaryKey].Name)
+	}
+	return nil
+}
+
 func evalWhere(schema *storage.Schema, row *storage.Row, expr compiler.Expression) (bool, error) {
 	switch e := expr.(type) {
 	case *compiler.BinaryExpr:
@@ -819,35 +868,6 @@ func evalComparison(schema *storage.Schema, row *storage.Row, expr *compiler.Bin
 	}
 }
 
-// matchLike implements SQL LIKE pattern matching.
-// '%' matches zero or more characters, '_' matches exactly one character.
-// SQLite LIKE is case-insensitive for ASCII by default.
-//
-// A mismatch only goes back to the latest '%', so the time is at most
-// len(text) * len(pattern) for any pattern, which may come from a user.
-func matchLike(text, pattern string) bool {
-	text, pattern = strings.ToLower(text), strings.ToLower(pattern)
-
-	t, p := 0, 0
-	afterPercent, resume := -1, 0 // where to go back to
-	for t < len(text) {
-		switch {
-		case p < len(pattern) && pattern[p] == '%':
-			p++
-			afterPercent, resume = p, t
-		case p < len(pattern) && (pattern[p] == '_' || pattern[p] == text[t]):
-			p++
-			t++
-		case afterPercent >= 0:
-			resume++ // let '%' take one more
-			p, t = afterPercent, resume
-		default:
-			return false
-		}
-	}
-	return strings.Trim(pattern[p:], "%") == ""
-}
-
 // compareValues orders two values of one column for ORDER BY, MIN and MAX. NULL
 // is lower than any other value. WHERE compares with compareOperands instead.
 func compareValues(a, b storage.Value) int {
@@ -909,6 +929,11 @@ func (vm *VM) execUpdate(stmt *compiler.UpdateStatement) (*Result, error) {
 		value, err := evalLiteral(sc.Value, schema.Columns[idx])
 		if err != nil {
 			return nil, err
+		}
+		if idx == schema.PrimaryKey {
+			if err := checkPrimaryKey(schema, value); err != nil {
+				return nil, err
+			}
 		}
 		sets = append(sets, setEntry{colIdx: idx, value: value})
 	}

@@ -46,8 +46,8 @@ var (
 	// ErrTxDone is returned by operations on a finished transaction.
 	ErrTxDone = errors.New("sqldb: transaction has already been committed or rolled back")
 	// ErrTxFailed is returned by operations on a transaction in which an Exec
-	// has failed. Only Rollback is possible.
-	ErrTxFailed = errors.New("sqldb: an earlier statement in the transaction failed; roll it back")
+	// has failed. Commit and Rollback both discard its changes and end it.
+	ErrTxFailed = errors.New("sqldb: an earlier statement in the transaction failed")
 	// ErrLocked is returned by Open if the file is open in another DB, in this
 	// or another process.
 	ErrLocked = storage.ErrLocked
@@ -56,6 +56,9 @@ var (
 	ErrNotDatabase = storage.ErrNotDatabase
 	// ErrDuplicateKey is returned when a row with the same primary key exists.
 	ErrDuplicateKey = storage.ErrDuplicateKey
+	// ErrFull is returned when the database has reached its maximum size.
+	// Deleting rows does not make room.
+	ErrFull = storage.ErrFull
 )
 
 // DB is an open database.

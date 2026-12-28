@@ -60,7 +60,7 @@ func (tx *Tx) Query(query string, args ...any) (*Rows, error) {
 
 // Commit makes the changes permanent. It returns nil only after they have been
 // synced to disk. The transaction is over in any case: if Commit returns an
-// error, the changes are discarded.
+// error other than ErrTxDone, the changes are discarded.
 func (tx *Tx) Commit() error {
 	tx.db.mu.Lock()
 	defer tx.db.mu.Unlock()

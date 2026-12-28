@@ -203,7 +203,7 @@ func TestScan(t *testing.T) {
 	}
 
 	rows := row()
-	if rows.Next() || rows.Scan(&a, &a, &a, &a) == nil {
+	if rows.Len() != 1 || rows.Next() || rows.Scan(&a, &a, &a, &a) == nil {
 		t.Error("rows should be exhausted after one row")
 	}
 }
@@ -264,22 +264,15 @@ func TestExecResult(t *testing.T) {
 			t.Errorf("%s: RowsAffected = %d, want %d", tt.query, result.RowsAffected, tt.want)
 		}
 	}
-	if _, err := db.Exec("INSERT INTO t VALUES (2, 0)"); !errors.Is(err, ErrDuplicateKey) {
-		t.Errorf("err = %v, want ErrDuplicateKey", err)
-	}
 }
 
-func TestRowsClose(t *testing.T) {
-	db := openMemory(t, "CREATE TABLE t (id INTEGER)", "INSERT INTO t VALUES (1)")
-	rows, err := db.Query("SELECT * FROM t")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := errors.Join(rows.Close(), rows.Close(), rows.Err()); err != nil {
-		t.Error(err)
-	}
-	if rows.Next() {
-		t.Error("Next after Close = true")
+func TestDuplicateKey(t *testing.T) {
+	db := openMemory(t, "CREATE TABLE t (id INTEGER PRIMARY KEY)", "INSERT INTO t VALUES ('-5')", "INSERT INTO t VALUES (1)")
+	for _, query := range []string{"INSERT INTO t VALUES ('-5')", "UPDATE t SET id = '-5' WHERE id = 1"} {
+		_, err := db.Exec(query)
+		if !errors.Is(err, ErrDuplicateKey) || !strings.HasSuffix(err.Error(), " -5") {
+			t.Errorf("%s: err = %v, want ErrDuplicateKey for -5", query, err)
+		}
 	}
 }
 

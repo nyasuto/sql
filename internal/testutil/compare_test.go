@@ -814,6 +814,15 @@ func TestCompareLike(t *testing.T) {
 	for i, w := range []string{"", "a", "b", "ab", "aab", "aba", "abab", "aabab", "bbaab"} {
 		execBoth(t, v, db, fmt.Sprintf("INSERT INTO words VALUES (%d, '%s')", i, w))
 	}
+	// Characters of several bytes, and case, which matters except for ASCII.
+	for i, w := range []string{"山田", "山", "É", "é", "aÉ", "Z", "山ab"} {
+		execBoth(t, v, db, fmt.Sprintf("INSERT INTO words VALUES (%d, '%s')", 100+i, w))
+	}
+	for _, p := range []string{"山_", "_", "__", "%_", "%__", "______", "%田", "_田", "é", "É", "A_", "z", "%é", "%__ab"} {
+		selectAndCompare(t, v, db, "SELECT id FROM words WHERE w LIKE '"+p+"'")
+		selectAndCompare(t, v, db, "SELECT id FROM words WHERE w NOT LIKE '"+p+"'")
+	}
+
 	patterns := []string{""}
 	for range 5 {
 		for _, p := range patterns {
@@ -839,6 +848,9 @@ func TestCompareMixedTypes(t *testing.T) {
 			execBoth(t, v, db, fmt.Sprintf("INSERT INTO t VALUES (%d, %s, %s)", i*10+j, n, s))
 		}
 	}
+	for id := -9; id < 0; id++ {
+		execBoth(t, v, db, fmt.Sprintf("INSERT INTO t VALUES ('%d', NULL, NULL)", id))
+	}
 
 	operands := []string{"id", "n", "s"}
 	literals := []string{
@@ -856,6 +868,7 @@ func TestCompareMixedTypes(t *testing.T) {
 	for _, where := range []string{
 		"id >= '2' AND id <= '10'", "id > 5 AND id < 5", "id = 5 AND n = '10'", "id = 5 AND id = 6",
 		"'20' <= id AND id < '030'", "id >= 80 AND id <= 2147483647", "id = '5' OR id = 7", "id > 2 AND id <= '1e1'",
+		"id >= '-5' AND id <= '5'", "id = '-5'", "'-5' = id AND id < 5", "20 <= id AND 30 > id", "30 >= id AND 20 < id",
 	} {
 		selectAndCompare(t, v, db, "SELECT id FROM t WHERE "+where+" ORDER BY id")
 	}
