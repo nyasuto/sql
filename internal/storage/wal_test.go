@@ -10,7 +10,7 @@ import (
 
 func TestSafetyDecodeWAL(t *testing.T) {
 	page := bytes.Repeat([]byte{'b'}, PageSize)
-	whole := encodeWAL(databaseImage{numPages: 3, pages: map[uint32][]byte{1: page}})
+	whole := encodeWAL(databaseImage{numPages: 3, newPages: 4, pages: map[uint32][]byte{1: page}})
 	edit := func(change func(data []byte) []byte) []byte { return change(bytes.Clone(whole)) }
 
 	tests := []struct {
@@ -38,7 +38,7 @@ func TestSafetyDecodeWAL(t *testing.T) {
 			if (err != nil) != tt.wantErr || (image != nil) != tt.restore {
 				t.Fatalf("image %v, err %v", image != nil, err)
 			}
-			if image != nil && (image.numPages != 3 || len(image.pages) != 1 || !bytes.Equal(image.pages[1], page)) {
+			if image != nil && (image.numPages != 3 || image.newPages != 4 || len(image.pages) != 1 || !bytes.Equal(image.pages[1], page)) {
 				t.Errorf("wrong image: %d pages in the database, %d saved", image.numPages, len(image.pages))
 			}
 		})
