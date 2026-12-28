@@ -24,6 +24,7 @@ const (
 	TokenGT        // >
 	TokenLTEq      // <=
 	TokenGTEq      // >=
+	TokenParam     // ? (placeholder)
 
 	// Keywords
 	TokenSelect

@@ -6,6 +6,7 @@ Go言語でゼロから構築するSQLiteライクなデータベースエンジ
 
 ```
 cmd/sqldb/     - アプリケーションのエントリーポイント
+sqldb/         - ほかの Go プログラムから使う公開パッケージ
 internal/
   compiler/    - SQL字句・構文解析（パーサー）
   storage/     - ページング（ストレージエンジン）
@@ -35,6 +36,9 @@ make build
 # テスト実行
 make test
 
+# 強制終了やデータ消失の再現テストだけを実行
+make test-safety
+
 # 本家SQLiteとの出力比較テスト
 make test-compare
 
@@ -46,6 +50,65 @@ make quality
 
 # クリーン
 make clean
+```
+
+## Go プログラムから使う
+
+```bash
+go get github.com/nyasuto/sql/sqldb
+```
+
+```go
+db, err := sqldb.Open("library.db") // sqldb.Memory ならメモリ上だけ
+if err != nil {
+	return err
+}
+defer db.Close()
+
+// 値は ? で渡す。SQL の文字列には混ざらないので、' を含む値も安全に扱える
+err = db.Exec("INSERT INTO loans VALUES (?, ?, ?)", id, book, "O'Brien")
+
+rows, err := db.Query("SELECT title FROM books WHERE id = ?", id)
+if err != nil {
+	return err
+}
+for rows.Next() {
+	var title *string // NULL は nil、空文字は "" になる
+	if err := rows.Scan(&title); err != nil {
+		return err
+	}
+}
+
+tx, err := db.Begin()
+if err != nil {
+	return err
+}
+defer tx.Rollback() // Commit のあとなら何もしない
+if err := tx.Exec("UPDATE books SET borrower = ? WHERE id = ?", who, book); err != nil {
+	return err
+}
+return tx.Commit()
+```
+
+- **保存**: `Exec` と `Commit` は、ディスクに書き終えてから成功を返す。途中で落ちたら、次の `Open` がその文やトランザクションの前の状態に戻す。
+- **並行利用**: 複数の goroutine から同時に使える。処理は 1 つずつ進み、トランザクションの間はほかの処理が待つ。`tx` を開いている goroutine から `db.Exec` や `db.Query` を呼ぶと止まってしまうので、`tx` のほうを使う。
+- **1 ファイル 1 プロセス**: 同じファイルを 2 つの `DB` や 2 つのプロセスで同時に開いてはいけない。検査はしておらず、ファイルが壊れる。
+- **トランザクション中の失敗**: `tx.Exec` が失敗したら、その `tx` は `Rollback` しかできない。
+- **型**: 渡せるのは整数、文字列、bool（1 と 0 で保存）、nil、`driver.Valuer`。NULL は `sql.NullString`、`*string` へのポインタ、`*any` で受け取る。
+- cgo は不要（GCC がいるのは、このリポジトリのテストだけ）。
+
+`database/sql` からも使える。変更した行数が要るときはこちらを使う。
+
+```go
+import (
+	"database/sql"
+
+	_ "github.com/nyasuto/sql/sqldb"
+)
+
+db, err := sql.Open("sqldb", "library.db")
+result, err := db.Exec("UPDATE books SET borrower = ? WHERE id = ? AND borrower IS NULL", who, book)
+n, err := result.RowsAffected() // 0 なら、すでに貸出中
 ```
 
 ## 対応SQL構文
@@ -68,6 +131,9 @@ INSERT INTO users VALUES (1, 'Alice', 30);
 
 -- カラムリスト付きINSERT（省略カラムはNULL）
 INSERT INTO users (id, name) VALUES (2, 'Bob');
+
+-- 文字列の中の ' は '' と書く
+INSERT INTO users VALUES (4, 'O''Brien', 40);
 
 -- NULLリテラル
 INSERT INTO users VALUES (3, NULL, 25);
@@ -127,11 +193,15 @@ ROLLBACK;  -- DELETE が取り消される
 - **プライマリキー最適化**: PK等値検索（O(log n)）、PK範囲スキャン
 - **カタログ永続化**: テーブル定義をページ0に保存。DB再オープン時に自動復元
 - **WAL**: Write-Ahead Loggingによるクラッシュリカバリ
+- **プレースホルダ**: `?` に値を渡せる（公開パッケージのみ。`LIMIT ?` と `OFFSET ?` も可）
 - **NULL対応**: NULLリテラル、IS NULL / IS NOT NULL、SQL標準のNULL比較セマンティクス
 - **パフォーマンス最適化**: セルオフセットテーブル、sync.Poolバッファ再利用、Leaf分割の効率化
 
 ## 制約・未実装機能
 
+- データベースは最大約16MB、1行は約4KBまで
+- INTEGER は32ビット（範囲外はエラー）。負の数は `?` か `'-5'` で渡す（`-5` とは書けない）
+- プライマリキーに使えるのは INTEGER だけ
 - JOIN（単一テーブルのクエリのみ対応）
 - GROUP BY / HAVING
 - サブクエリ

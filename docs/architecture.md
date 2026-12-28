@@ -5,9 +5,9 @@
 ## 全体構成
 
 ```
-┌─────────────────────────────────────────────┐
-│                   REPL                      │
-│              (cmd/sqldb/main.go)             │
+┌──────────────────────┬──────────────────────┐
+│         REPL         │    公開パッケージ    │
+│ (cmd/sqldb/main.go)  │       (sqldb/)       │
 ├─────────────────────────────────────────────┤
 │              SQL Compiler                   │
 │           (internal/compiler/)              │
@@ -59,6 +59,16 @@
 - **ファイル指定**: コマンドライン引数でデータベースファイルを指定可能。省略時はインメモリ動作
 - **出力形式**: カラム名をヘッダとして表示し、各行をパイプ(`|`)区切りで出力
 
+### 公開パッケージ (`sqldb/`)
+
+ほかのGoプログラムに組み込むための入り口。使い方は README を参照。
+
+- **DB** (`sqldb.go`): `Open` / `Close` / `Exec` / `Query` / `Begin`。実行の順番を表すトークンを1つだけ持ち、文またはトランザクションが終わるまで占有する。トランザクション外の `Exec` も内部でトランザクションにするので、失敗すれば何も残らず、成功すればディスクに届いている
+- **Tx** (`tx.go`): `Exec` が失敗すると、文が途中まで適用されている可能性があるため、以後は `Rollback` だけを受け付ける
+- **Rows** (`rows.go`): 結果をすべてメモリに持つ。NULLと空文字を区別する
+- **引数** (`args.go`): Goの値をリテラルのASTノードに変換し、パーサーが `?` の位置に置く。値はSQL文字列にならない
+- **database/sql ドライバー** (`driver.go`): 名前は `sqldb`。1つの `sql.DB` の全接続が1つの `DB` を共有する
+
 ### 2. SQL Compiler (`internal/compiler/`)
 
 SQL文字列をAST（抽象構文木）に変換するフロントエンド。
@@ -67,12 +77,14 @@ SQL文字列をAST（抽象構文木）に変換するフロントエンド。
 
 入力文字列を1文字ずつ走査し、トークン列を生成する。
 
-- **対応トークン**: SQLキーワード（SELECT, INSERT, UPDATE, DELETE, CREATE TABLE, DROP TABLE, BEGIN, COMMIT, ROLLBACK, WHERE, AND, OR, FROM, INTO, VALUES, SET, ORDER BY, ASC, DESC, LIMIT, OFFSET, IS, NOT, NULL, LIKE, PRIMARY KEY）、識別子、整数・文字列リテラル、演算子（`=`, `!=`, `<`, `>`, `<=`, `>=`）、記号（`*`, `,`, `(`, `)`, `;`）
+- **対応トークン**: SQLキーワード（SELECT, INSERT, UPDATE, DELETE, CREATE TABLE, DROP TABLE, BEGIN, COMMIT, ROLLBACK, WHERE, AND, OR, FROM, INTO, VALUES, SET, ORDER BY, ASC, DESC, LIMIT, OFFSET, IS, NOT, NULL, LIKE, PRIMARY KEY）、識別子、整数・文字列リテラル、演算子（`=`, `!=`, `<`, `>`, `<=`, `>=`）、記号（`*`, `,`, `(`, `)`, `;`）、プレースホルダ（`?`）
+- **文字列**: `''` を `'` と読む。閉じる `'` がなければエラー
+- **コメント**: `--` から行末まで
 - **大文字小文字非区別**: キーワードは大文字に正規化して判定
 
 #### Parser (`parser.go`)
 
-再帰下降構文解析器。トークン列からASTを構築する。
+再帰下降構文解析器。トークン列からASTを構築する。1回に1文だけを受け付け、文の後ろに余分な語があればエラーにする。
 
 - **対応SQL文**:
   - `CREATE TABLE name (col1 TYPE, col2 TYPE, ...)`
@@ -101,7 +113,7 @@ ASTを受け取り、Storage Engineに対して実際のデータ操作を行う
 #### VM (`vm.go`)
 
 - **テーブルカタログ**: `map[string]*storage.Table` でテーブルメタデータを管理。ページ0に永続化
-- **ページ割り当て**: `nextPage` カウンタで新規テーブルにルートページを割り当て
+- **ページ割り当て**: 新規テーブルのルートページは `nextPage` とPagerのページ数の大きいほうに置く（ページ分割はPagerから直接ページを取るため）
 - **CREATE TABLE**: スキーマ定義を構築し、B-Treeのルートページを初期化。カタログに永続化
 - **DROP TABLE**: テーブルカタログから除去し、カタログをページ0に再保存
 - **INSERT**: 値をRowに変換し、テーブルのB-Treeに挿入。カラムリスト付きINSERTで省略カラムにはNULLをセット
@@ -149,8 +161,10 @@ ASTを受け取り、Storage Engineに対して実際のデータ操作を行う
 
 Write-Ahead Loggingによる障害復旧基盤。
 
-- **UNDO ログ方式**: トランザクション開始時に変更前のページイメージ（before-image）をWALファイルに保存
+- **UNDO ログ方式**: コミット時に、これから書き換えるページの変更前の内容（before-image）をWALファイルに保存。それまでデータベースファイルには何も書かない
+- **コミットの順序**: WALを保存して同期 → 変更ページを書いて同期 → コミットマーカーを書いて同期 → WALを削除
 - **コミットマーカー**: `0x434F4D54`（"COMT"）でトランザクションの完了を記録
+- **書き込みの失敗**: データベースファイルを書いている途中で失敗したらWALを残し、開き直すまでそのPagerを使えなくする
 - **クラッシュリカバリ**: DB再オープン時にコミットマーカーなしのWALを検出した場合、before-imageからデータファイルを復元
 - **WALファイル名**: `database.db-wal`（データベースファイル名 + `-wal`）
 
@@ -161,7 +175,7 @@ Write-Ahead Loggingによる障害復旧基盤。
 - **Schema**: テーブル名、カラム定義（名前・型）、プライマリキーインデックス
 - **Row/Value**: 行データの表現。INTEGER（int32）、TEXT（可変長文字列）、NULLをサポート
 - **シリアライズ**: Row → バイト列の変換。各カラムにNULLフラグバイト（1バイト）を付与。INTEGER は4バイト固定、TEXTは2バイト長プレフィックス + データ
-- **InsertRow**: B-Treeへの行挿入。Leafが満杯の場合は自動分割。`sync.Pool` によるバッファ再利用
+- **InsertRow**: B-Treeへの行挿入。Leafが満杯の場合は、両方のページに収まる位置で自動分割。`sync.Pool` によるバッファ再利用
 - **ScanRows**: 最左Leafからnext-leafポインタを辿って全行を順序通りに走査
 - **ScanRowsInRange**: 指定キー範囲内の行のみを効率的にスキャン
 - **FindRowByKey**: B-Tree走査によるO(log n)のキー検索

@@ -9,10 +9,16 @@ type Parser struct {
 	lexer   *Lexer
 	current Token
 	peek    Token
+
+	args    []Expression // values for ? placeholders
+	numArgs int          // placeholders seen so far
 }
 
-func NewParser(input string) *Parser {
-	p := &Parser{lexer: NewLexer(input)}
+// NewParser returns a parser for a single SQL statement. Each ? placeholder in
+// input is replaced, in order, by the literal expression in args. The values
+// never become part of the SQL text, so they cannot change its structure.
+func NewParser(input string, args ...Expression) *Parser {
+	p := &Parser{lexer: NewLexer(input), args: args}
 	p.nextToken()
 	p.nextToken()
 	return p
@@ -31,7 +37,36 @@ func (p *Parser) expect(t TokenType) error {
 	return nil
 }
 
+// Parse parses exactly one statement. Anything left over after the statement,
+// or a mismatch between placeholders and values, is an error.
 func (p *Parser) Parse() (Statement, error) {
+	stmt, err := p.parseStatement()
+	if err == nil && p.current.Type != TokenEOF {
+		err = fmt.Errorf("unexpected %q after end of statement", p.current.Literal)
+	}
+	if p.lexer.err != nil {
+		return nil, p.lexer.err // more specific than the parse error it caused
+	}
+	if err != nil {
+		return nil, err
+	}
+	if p.numArgs != len(p.args) {
+		return nil, fmt.Errorf("statement has %d placeholder(s), got %d value(s)", p.numArgs, len(p.args))
+	}
+	return stmt, nil
+}
+
+// nextArg consumes a ? placeholder and returns the value bound to it.
+func (p *Parser) nextArg() (Expression, error) {
+	p.numArgs++
+	if p.numArgs > len(p.args) {
+		return nil, fmt.Errorf("no value for placeholder %d, got %d value(s)", p.numArgs, len(p.args))
+	}
+	p.nextToken()
+	return p.args[p.numArgs-1], nil
+}
+
+func (p *Parser) parseStatement() (Statement, error) {
 	switch p.current.Type {
 	case TokenSelect:
 		return p.parseSelect()
@@ -102,29 +137,21 @@ func (p *Parser) parseSelect() (*SelectStatement, error) {
 	// optional LIMIT
 	if p.current.Type == TokenLimit {
 		p.nextToken()
-		if p.current.Type != TokenInteger {
-			return nil, fmt.Errorf("expected integer after LIMIT, got %q", p.current.Literal)
-		}
-		n, err := strconv.Atoi(p.current.Literal)
+		n, err := p.parseRowCount("LIMIT")
 		if err != nil {
-			return nil, fmt.Errorf("invalid LIMIT value: %s", p.current.Literal)
+			return nil, err
 		}
 		stmt.Limit = &n
-		p.nextToken()
 	}
 
 	// optional OFFSET
 	if p.current.Type == TokenOffset {
 		p.nextToken()
-		if p.current.Type != TokenInteger {
-			return nil, fmt.Errorf("expected integer after OFFSET, got %q", p.current.Literal)
-		}
-		n, err := strconv.Atoi(p.current.Literal)
+		n, err := p.parseRowCount("OFFSET")
 		if err != nil {
-			return nil, fmt.Errorf("invalid OFFSET value: %s", p.current.Literal)
+			return nil, err
 		}
 		stmt.Offset = &n
-		p.nextToken()
 	}
 
 	// optional semicolon
@@ -133,6 +160,26 @@ func (p *Parser) parseSelect() (*SelectStatement, error) {
 	}
 
 	return stmt, nil
+}
+
+// parseRowCount parses the non-negative integer after LIMIT or OFFSET.
+func (p *Parser) parseRowCount(keyword string) (int, error) {
+	if p.current.Type != TokenInteger && p.current.Type != TokenParam {
+		return 0, fmt.Errorf("expected integer after %s, got %q", keyword, p.current.Literal)
+	}
+	expr, err := p.parsePrimaryExpression()
+	if err != nil {
+		return 0, err
+	}
+	lit, ok := expr.(*IntegerLiteral)
+	if !ok {
+		return 0, fmt.Errorf("%s value must be an integer", keyword)
+	}
+	n, err := strconv.Atoi(lit.Value)
+	if err != nil || n < 0 {
+		return 0, fmt.Errorf("invalid %s value: %s", keyword, lit.Value)
+	}
+	return n, nil
 }
 
 func (p *Parser) parseOrderByList() ([]OrderByClause, error) {
@@ -456,6 +503,8 @@ func (p *Parser) parsePrimaryExpression() (Expression, error) {
 		expr := &StringLiteral{Value: p.current.Literal}
 		p.nextToken()
 		return expr, nil
+	case TokenParam:
+		return p.nextArg()
 	case TokenNull:
 		p.nextToken()
 		return &NullLiteral{}, nil

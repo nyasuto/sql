@@ -1,10 +1,16 @@
-.PHONY: build test test-compare benchmark quality fmt lint clean
+.PHONY: build test test-safety test-compare benchmark quality fmt lint clean
+
+SAFETY_TESTS = ^(TestKillDuringWrites|TestCrashDuringCommit|TestFailedCommitIsRestoredOnReopen|TestCloseRollsBackOpenTransaction|TestFailedExecChangesNothing|TestConcurrentLoans|TestCreateTableAfterPageSplits|TestInsertRowsOfMixedSizes|TestTableWithoutPrimaryKey|TestRollbackDropTable|TestInsertConvertsToColumnType)$$
 
 build:
 	go build -o bin/sqldb ./cmd/sqldb/
 
 test:
 	go test ./...
+
+# 強制終了やデータ消失の再現テストだけを、名前つきで表示する
+test-safety:
+	go test -v -race -count=1 -run '$(SAFETY_TESTS)' ./sqldb ./internal/storage ./internal/vm
 
 test-compare:
 	go test -v -run TestCompare ./internal/testutil/
