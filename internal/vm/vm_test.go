@@ -1276,6 +1276,29 @@ func TestSafetyInsertConvertsToColumnType(t *testing.T) {
 	}
 }
 
+func TestAggregateBadArgument(t *testing.T) {
+	v := newTestVM()
+	execSQL(t, v, "CREATE TABLE t (id INTEGER PRIMARY KEY)") // no rows: still an error
+	for _, call := range []string{
+		"COUNT(nope)", "COUNT(id, id)", "COUNT(SUM(id))",
+		"MIN(nope)", "MAX(*)", "SUM(id, id)", "AVG()",
+	} {
+		if err := execSQLErr(t, v, "SELECT "+call+" FROM t"); err == nil {
+			t.Errorf("%s returned no error", call)
+		}
+	}
+}
+
+func TestAggregateColumnNames(t *testing.T) {
+	v := newTestVM()
+	execSQL(t, v, "CREATE TABLE t (id INTEGER PRIMARY KEY, n INTEGER)")
+	got := execSQL(t, v, "SELECT count(*), COUNT(n), MIN(n), MAX(n), SUM(n), AVG(n) FROM t").Columns
+	want := []string{"COUNT(*)", "COUNT(n)", "MIN(n)", "MAX(n)", "SUM(n)", "AVG(n)"}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("columns = %q, want %q", got, want)
+	}
+}
+
 func TestResultValuesKeepNull(t *testing.T) {
 	v := newTestVM()
 	execSQL(t, v, "CREATE TABLE t (id INTEGER PRIMARY KEY, s TEXT)")

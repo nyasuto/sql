@@ -95,7 +95,7 @@ SQL文字列をAST（抽象構文木）に変換するフロントエンド。
   - `DELETE FROM name [WHERE expr]`
   - `BEGIN [TRANSACTION]` / `COMMIT [TRANSACTION]` / `ROLLBACK [TRANSACTION]`
 - **WHERE式**: OR → AND → 比較演算子 → IS [NOT] NULL / LIKE / NOT LIKE の優先順位（再帰下降で実現）
-- **集約関数**: `COUNT(*)`, `MIN(col)`, `MAX(col)`, `SUM(col)`, `AVG(col)` をSELECTカラムとして使用可能
+- **集約関数**: `COUNT(*)`, `COUNT(col)`, `MIN(col)`, `MAX(col)`, `SUM(col)`, `AVG(col)` をSELECTカラムとして使用可能
 - **NULL**: `NULL` リテラル、`IS NULL` / `IS NOT NULL` 条件
 - **LIKE**: `expr LIKE pattern` / `expr NOT LIKE pattern`（`%`, `_` ワイルドカード）
 
@@ -120,7 +120,7 @@ ASTを受け取り、Storage Engineに対して実際のデータ操作を行う
 - **DROP TABLE**: テーブルカタログから除去し、カタログをページ0に再保存
 - **INSERT**: 値をRowに変換し、テーブルのB-Treeに挿入。カラムリスト付きINSERTで省略カラムにはNULLをセット
 - **SELECT**: B-Tree走査で行を取得し、WHERE条件でフィルタ、ORDER BYソート、LIMIT/OFFSETを適用し、カラム射影して結果を返却
-  - **集約クエリ**: SELECT句に `COUNT(*)`, `MIN(col)`, `MAX(col)`, `SUM(col)`, `AVG(col)` を検出した場合、専用の集約パスで実行
+  - **集約クエリ**: SELECT句に集約関数を検出した場合、専用の集約パスで実行（`resolveAggregate` で引数を確かめてから、行を計算する）。NULLは先に除き、`COUNT(*)` だけが全行を数える
 - **UPDATE**: 削除+再挿入方式。WHERE条件で対象行を特定し、SET句の値を適用
 - **DELETE**: 対象行のキーを1つずつB-Treeから削除
 - **トランザクション**: `BEGIN` / `COMMIT` / `ROLLBACK` によるトランザクション制御。WALによるクラッシュリカバリ

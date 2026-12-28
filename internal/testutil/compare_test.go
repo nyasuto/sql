@@ -3,6 +3,7 @@ package testutil_test
 import (
 	"database/sql"
 	"fmt"
+	"reflect"
 	"sort"
 	"strings"
 	"testing"
@@ -586,6 +587,71 @@ func TestCompareSumAvg(t *testing.T) {
 	execBoth(t, v, db, "INSERT INTO exact (id, val) VALUES (2, 20)")
 	execBoth(t, v, db, "INSERT INTO exact (id, val) VALUES (3, 30)")
 	selectAndCompare(t, v, db, "SELECT SUM(val), AVG(val) FROM exact")
+}
+
+// selectAndCompareValues compares the values with their types, so that NULL, 0
+// and an empty string are not confused.
+func selectAndCompareValues(t *testing.T, v *vm.VM, db *sql.DB, query string) {
+	t.Helper()
+	rows, err := db.Query(query)
+	if err != nil {
+		t.Fatalf("%s: %v", query, err)
+	}
+	defer func() { _ = rows.Close() }()
+	columns, err := rows.Columns()
+	if err != nil {
+		t.Fatalf("%s: %v", query, err)
+	}
+	var want [][]any
+	for rows.Next() {
+		row := make([]any, len(columns))
+		dest := make([]any, len(columns))
+		for i := range row {
+			dest[i] = &row[i]
+		}
+		if err := rows.Scan(dest...); err != nil {
+			t.Fatalf("%s: %v", query, err)
+		}
+		want = append(want, row)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("%s: %v", query, err)
+	}
+
+	got := execOurs(t, v, query).Values
+	if len(got) != len(want) || (len(want) > 0 && !reflect.DeepEqual(got, want)) {
+		t.Errorf("%s = %#v, SQLite gives %#v", query, got, want)
+	}
+}
+
+func TestCompareAggregateNull(t *testing.T) {
+	v, db := newTestEnv(t)
+	execBoth(t, v, db, "CREATE TABLE t (id INTEGER PRIMARY KEY, n INTEGER, s TEXT)")
+	for _, row := range []string{
+		"1, NULL, NULL", "2, 10, 'b'", "3, '-5', ''", "4, NULL, 'a'", "5, 0, NULL",
+		"10, NULL, NULL", "11, NULL, NULL",
+		"20, '-7', 'z'", "21, NULL, NULL",
+	} {
+		execBoth(t, v, db, "INSERT INTO t VALUES ("+row+")")
+	}
+
+	for _, where := range []string{
+		"",                               // NULL first, in the middle and last
+		" WHERE id >= 10 AND id < 20",    // only NULL
+		" WHERE id = 1",                  // one row, NULL
+		" WHERE id >= 20",                // NULL is larger than the only value
+		" WHERE id > 100",                // no rows
+		" WHERE n IS NOT NULL",           // no NULL in n
+		" WHERE n IS NULL AND s != 'zz'", // only NULL in n, but not in s
+	} {
+		for _, columns := range []string{
+			"COUNT(*), COUNT(), COUNT(id), COUNT(n), COUNT(s), COUNT(1), COUNT('x'), COUNT(NULL)",
+			"MIN(n), MAX(n), MIN(s), MAX(s)",
+			"SUM(n), AVG(n), SUM(id), AVG(id)", // SUM(s) and AVG(s) differ, see backlog.md
+		} {
+			selectAndCompareValues(t, v, db, "SELECT "+columns+" FROM t"+where)
+		}
+	}
 }
 
 func TestCompareTransactionCommit(t *testing.T) {
