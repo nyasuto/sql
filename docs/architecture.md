@@ -132,7 +132,7 @@ ASTを受け取り、Storage Engineに対して実際のデータ操作を行う
 - `compareOperands`（`operand.go`）: SQLiteと同じく、列の型に相手の値を合わせてから比べる。INTEGERの列なら `'10'` も数値として、TEXTの列なら `10` も文字列として扱う
 - `compareValues`: ORDER BY、MIN、MAX用に、同じ列の2つの値を比べる。NULLは最小値として扱う
 - `IS NULL` / `IS NOT NULL`: NULLの判定
-- `LIKE` / `NOT LIKE`: `%`（0文字以上）/ `_`（1文字）ワイルドカードによるパターンマッチ（大文字小文字非区別）
+- `LIKE` / `NOT LIKE`: `%`（0文字以上）/ `_`（1文字）ワイルドカードによるパターンマッチ（ASCII の英字だけ、大文字と小文字を区別しない）
 
 ### 4. Storage Engine (`internal/storage/`)
 

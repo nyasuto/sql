@@ -234,7 +234,7 @@ func TestSafetyLeftoverWAL(t *testing.T) {
 	if err := commitPages(p, "ab"); err != nil {
 		t.Fatal(err)
 	}
-	leftover, err := createWAL(fsys, testDB, databaseImage{numPages: 2, pages: map[uint32][]byte{0: make([]byte, PageSize)}})
+	leftover, err := createWAL(fsys, testDB, databaseImage{numPages: 2, newPages: 2, pages: map[uint32][]byte{0: make([]byte, PageSize)}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -303,12 +303,38 @@ func TestSafetyFailedRecoveryKeepsWAL(t *testing.T) {
 	}
 }
 
+// TestSafetyReadFailureInRecovery lets each read while opening fail once.
+// Ignoring the failure would leave the database half written.
+func TestSafetyReadFailureInRecovery(t *testing.T) {
+	for failAt := 1; ; failAt++ {
+		fsys := halfCommitted(t)
+		fsys.reads, fsys.failReadAt = 0, failAt
+		_, err := openPager(fsys, testDB)
+		if fsys.reads < failAt {
+			if err != nil {
+				t.Errorf("without a failure: %v", err)
+			}
+			return
+		}
+		if !errors.Is(err, errStopped) {
+			t.Errorf("read %d fails: err = %v", failAt, err)
+		}
+		if got, err := readPages(fsys); err != nil || got != "ab" {
+			t.Errorf("read %d fails: database is %q, want %q, err %v", failAt, got, "ab", err)
+		}
+	}
+}
+
 // TestSafetyWALOfAnotherFile replaces the database file while a WAL is left.
 // Restoring would fill the new file with pages of the old one.
 func TestSafetyWALOfAnotherFile(t *testing.T) {
-	small := bytes.Repeat([]byte{'z'}, PageSize)
-	fillPage(0, small, 'z')
-	for name, content := range map[string][]byte{"deleted": nil, "older copy": small} {
+	// The commit was growing the database from 2 pages to 3.
+	copyOf := func(pages int) []byte {
+		content := bytes.Repeat([]byte{'z'}, pages*PageSize)
+		fillPage(0, content[:PageSize], 'z')
+		return content
+	}
+	for name, content := range map[string][]byte{"deleted": nil, "smaller": copyOf(1), "larger": copyOf(4)} {
 		fsys := halfCommitted(t)
 		fsys.files[testDB] = &crashFile{content: content}
 		if _, err := openPager(fsys, testDB); err == nil {

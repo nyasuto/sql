@@ -258,7 +258,7 @@ func (p *Pager) flush() error {
 // what the file contains now.
 func (p *Pager) changedPages() ([]uint32, databaseImage, error) {
 	var changed []uint32
-	before := databaseImage{numPages: uint32(p.fileLen / PageSize), pages: make(map[uint32][]byte)}
+	before := databaseImage{numPages: uint32(p.fileLen / PageSize), newPages: p.numPages, pages: make(map[uint32][]byte)}
 	disk := make([]byte, PageSize)
 
 	for i := uint32(0); i < p.numPages; i++ {
