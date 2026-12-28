@@ -17,8 +17,8 @@ docs/          - 技術ドキュメント
 
 ## 必要要件
 
-- Go 1.21+
-- GCC（mattn/go-sqlite3のCGO依存）
+- Go（版は `go.mod` を参照）
+- GCC（テストで使う mattn/go-sqlite3 が cgo に依存。ビルドだけなら不要）
 - golangci-lint（静的解析用）
 
 ## 使い方
