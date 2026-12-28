@@ -70,8 +70,19 @@ func (p *Pager) load(filename string) error {
 	if err := p.file.Lock(); err != nil {
 		return err
 	}
+	// Check the format before recovery as well: the WAL next to the file of
+	// another program is not ours to touch.
+	if err := p.checkFormat(true); err != nil {
+		return err
+	}
+	if err := rejectOldWAL(p.fs, filename); err != nil {
+		return err
+	}
 	if err := recoverDatabase(p.fs, p.file, p.dbFilename); err != nil {
 		return fmt.Errorf("WAL recovery: %w", err)
+	}
+	if err := p.checkFormat(false); err != nil {
+		return err
 	}
 
 	if p.fileLen, err = p.file.Size(); err != nil {
@@ -85,6 +96,25 @@ func (p *Pager) load(filename string) error {
 	}
 	p.numPages = uint32(p.fileLen / PageSize)
 	return nil
+}
+
+// checkFormat returns ErrNotDatabase unless the file is empty or starts like a
+// database. A first commit that stopped before it wrote page 0 leaves zeros
+// there, which are accepted if beforeRecovery is set.
+func (p *Pager) checkFormat(beforeRecovery bool) error {
+	size, err := p.file.Size()
+	if err != nil || size == 0 {
+		return err
+	}
+	start := make([]byte, min(size, 4))
+	if _, err := p.file.ReadAt(start, 0); err != nil {
+		return err
+	}
+	isDatabase := len(start) == 4 && ReadUint32(start, 0) == CatalogMagic
+	if isDatabase || beforeRecovery && isZero(start) {
+		return nil
+	}
+	return ErrNotDatabase
 }
 
 // NewMemoryPager creates an in-memory pager (no file backing).
@@ -173,7 +203,7 @@ func (p *Pager) CommitTransaction() error {
 	if !p.inTx {
 		return fmt.Errorf("no transaction in progress")
 	}
-	if err := p.Flush(); err != nil {
+	if err := p.flush(); err != nil {
 		return err
 	}
 	p.snapshots = nil
@@ -181,14 +211,14 @@ func (p *Pager) CommitTransaction() error {
 	return nil
 }
 
-// Flush writes the changed pages to disk, all of them or none. It is the only
+// flush writes the changed pages to disk, all of them or none. It is the only
 // place that writes to an open database file.
 //
 // The content about to be overwritten is saved to the WAL and synced before the
 // database file is touched. The WAL is marked as committed only after the
 // database file is synced, so a crash at any earlier point restores the state
-// before the call.
-func (p *Pager) Flush() error {
+// before the call. In a transaction only CommitTransaction may call it.
+func (p *Pager) flush() error {
 	if p.file == nil {
 		return nil
 	}
@@ -300,7 +330,7 @@ func (p *Pager) Close() error {
 	if p.failed != nil {
 		return p.file.Close() // the failed commit has already been reported
 	}
-	return errors.Join(p.Flush(), p.file.Close())
+	return errors.Join(p.flush(), p.file.Close())
 }
 
 // Helper functions for encoding/decoding within pages.

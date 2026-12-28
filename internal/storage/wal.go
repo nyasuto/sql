@@ -11,19 +11,19 @@ import (
 )
 
 const (
-	walMagic      = 0x57414C00 // "WAL\0"
-	walVersion    = 2
+	walMagic      = 0x57414C32 // "WAL2"
+	walMagicOld   = 0x57414C00 // first format, without the size of the database
 	walCommitMark = 0x434F4D54 // "COMT"
 
-	walHeaderSize = 24
+	walHeaderSize = 20
 	walRecordSize = 4 + PageSize
+	walMaxSize    = walHeaderSize + MaxPages*walRecordSize + 4
 
 	walMagicOff    = 0
-	walVersionOff  = 4
-	walPageSizeOff = 8
-	walDBPagesOff  = 12
-	walCountOff    = 16
-	walChecksumOff = 20
+	walPageSizeOff = 4
+	walDBPagesOff  = 8
+	walCountOff    = 12
+	walChecksumOff = 16
 )
 
 // wal is the undo log of one commit. It holds what the database file contained
@@ -103,7 +103,6 @@ func (w *wal) remove() error {
 func encodeWAL(image databaseImage) []byte {
 	data := make([]byte, walHeaderSize, walHeaderSize+len(image.pages)*walRecordSize)
 	WriteUint32(data, walMagicOff, walMagic)
-	WriteUint32(data, walVersionOff, walVersion)
 	WriteUint32(data, walPageSizeOff, PageSize)
 	WriteUint32(data, walDBPagesOff, image.numPages)
 	WriteUint32(data, walCountOff, uint32(len(image.pages)))
@@ -126,14 +125,15 @@ func walChecksum(data []byte) uint32 {
 // should be: either the commit finished, or the WAL is incomplete, which means
 // that the commit stopped before it touched the database file.
 func decodeWAL(data []byte) (*databaseImage, error) {
-	if len(data) < walVersionOff+4 || len(bytes.Trim(data[:walVersionOff+4], "\x00")) == 0 {
+	start := data[:min(len(data), 4)]
+	if isZero(start) {
 		return nil, nil
 	}
-	if magic := ReadUint32(data, walMagicOff); magic != walMagic {
-		return nil, fmt.Errorf("not a WAL of this database engine (magic %x)", magic)
-	}
-	if version := ReadUint32(data, walVersionOff); version != walVersion {
-		return nil, fmt.Errorf("WAL has format version %d, this version reads %d; open the database once with the version that wrote it", version, walVersion)
+	if len(start) < 4 || ReadUint32(start, 0) != walMagic {
+		if len(start) == 4 && ReadUint32(start, 0) == walMagicOld {
+			return nil, errOldWAL
+		}
+		return nil, errors.New("the file is not a WAL of this database engine")
 	}
 	if len(data) < walHeaderSize {
 		return nil, nil
@@ -154,6 +154,28 @@ func decodeWAL(data []byte) (*databaseImage, error) {
 	return image, nil
 }
 
+var errOldWAL = errors.New("the WAL was left by an older version of sqldb; open the database once with that version")
+
+// rejectOldWAL looks for a WAL of the first format next to a symbolic link.
+// That format was put next to the name used to open the database, where
+// recoverDatabase does not look.
+func rejectOldWAL(fsys fileSystem, filename string) error {
+	name := WALFilename(filename)
+	f, err := fsys.Open(name, false)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer func() { _ = f.Close() }()
+	start := make([]byte, 4)
+	if _, err := f.ReadAt(start, 0); err == nil && ReadUint32(start, 0) == walMagicOld {
+		return fmt.Errorf("%s: %w", name, errOldWAL)
+	}
+	return nil
+}
+
 // recoverDatabase undoes a commit that stopped partway, if there was one.
 func recoverDatabase(fsys fileSystem, db file, dbFilename string) error {
 	name := WALFilename(dbFilename)
@@ -164,17 +186,26 @@ func recoverDatabase(fsys fileSystem, db file, dbFilename string) error {
 	if err != nil {
 		return err
 	}
-	data, err := readAll(f)
+	data, err := readWAL(f)
 	_ = f.Close()
 	if err != nil {
 		return fmt.Errorf("read WAL: %w", err)
 	}
+	if len(data) == 0 {
+		return nil // nothing in it, and it may belong to another program
+	}
 
 	image, err := decodeWAL(data)
 	if err != nil {
-		return err
+		return fmt.Errorf("%s: %w", name, err)
 	}
 	if image != nil {
+		// A commit never shrinks the file, so this one was replaced since.
+		if size, err := db.Size(); err != nil {
+			return err
+		} else if size < int64(image.numPages)*PageSize {
+			return fmt.Errorf("%s belongs to another, larger database file; put that file back, or delete the WAL to use this one", name)
+		}
 		if err := image.restore(db); err != nil {
 			return err
 		}
@@ -195,15 +226,16 @@ func (image *databaseImage) restore(db file) error {
 	return db.Sync()
 }
 
-func readAll(f file) ([]byte, error) {
+// readWAL returns the content of a WAL. A longer file is not one, but its start
+// is returned for decodeWAL to tell.
+func readWAL(f file) ([]byte, error) {
 	size, err := f.Size()
-	if err != nil {
+	if err != nil || size == 0 {
 		return nil, err
 	}
-	data := make([]byte, size)
-	if size == 0 {
-		return data, nil
-	}
+	data := make([]byte, min(size, walMaxSize))
 	_, err = f.ReadAt(data, 0)
 	return data, err
 }
+
+func isZero(data []byte) bool { return len(bytes.Trim(data, "\x00")) == 0 }

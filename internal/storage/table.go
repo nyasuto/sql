@@ -53,9 +53,12 @@ const leafCellHeaderSize = 4 + 2
 // MaxRowSize is the largest serialized row that fits in one page.
 const MaxRowSize = PageSize - LeafHeaderSize - leafCellHeaderSize
 
-// serializePool reuses buffers for row serialization in InsertRow.
+var errRowTooLarge = fmt.Errorf("row too large: the maximum is %d bytes", MaxRowSize)
+
+// serializePool reuses buffers for SerializeRow. Their size is what limits the
+// size of a row.
 var serializePool = sync.Pool{
-	New: func() any { b := make([]byte, PageSize); return &b },
+	New: func() any { b := make([]byte, MaxRowSize); return &b },
 }
 
 // splitBufPool reuses page-sized buffers for leaf split operations.
@@ -72,7 +75,7 @@ type Table struct {
 	NextRowID uint32 // auto-increment row ID when no primary key
 }
 
-// SerializeRow writes a row into the buffer.
+// SerializeRow writes a row into the buffer. It fails if the buffer is too small.
 // Returns the number of bytes written.
 func SerializeRow(schema *Schema, row *Row, buf []byte) (int, error) {
 	if len(row.Values) != len(schema.Columns) {
@@ -84,7 +87,7 @@ func SerializeRow(schema *Schema, row *Row, buf []byte) (int, error) {
 		val := row.Values[i]
 		// Write null flag byte: 1 = NULL, 0 = not NULL
 		if offset+1 > len(buf) {
-			return 0, fmt.Errorf("buffer overflow serializing null flag")
+			return 0, errRowTooLarge
 		}
 		if val.IsNull {
 			buf[offset] = 1
@@ -96,14 +99,14 @@ func SerializeRow(schema *Schema, row *Row, buf []byte) (int, error) {
 		switch col.Type {
 		case ColumnTypeInt:
 			if offset+4 > len(buf) {
-				return 0, fmt.Errorf("buffer overflow serializing INTEGER")
+				return 0, errRowTooLarge
 			}
 			WriteUint32(buf, offset, uint32(val.IntVal))
 			offset += 4
 		case ColumnTypeText:
 			strBytes := []byte(val.StrVal)
 			if offset+2+len(strBytes) > len(buf) {
-				return 0, fmt.Errorf("buffer overflow serializing TEXT")
+				return 0, errRowTooLarge
 			}
 			WriteUint16(buf, offset, uint16(len(strBytes)))
 			offset += 2
@@ -202,17 +205,24 @@ func (t *Table) RestoreNextRowID() error {
 
 // InsertRow adds a row to the table's B-Tree.
 func (t *Table) InsertRow(row *Row) error {
-	if err := t.checkRow(row); err != nil {
+	buf := serializePool.Get().(*[]byte)
+	defer serializePool.Put(buf)
+	size, err := SerializeRow(t.Schema, row, *buf)
+	if err != nil {
 		return err
 	}
-	return t.insertRow(t.getKey(row), row)
+	return t.insertRow(t.getKey(row), (*buf)[:size])
 }
 
 // ReplaceRow replaces the row stored under key. In a table without a primary
 // key the row keeps its key, and so its position.
 func (t *Table) ReplaceRow(key uint32, row *Row) error {
-	// Check everything about the new row before the old one is deleted.
-	if err := t.checkRow(row); err != nil {
+	// Do everything that can fail because of the new row before the old one is
+	// deleted.
+	buf := serializePool.Get().(*[]byte)
+	defer serializePool.Put(buf)
+	size, err := SerializeRow(t.Schema, row, *buf)
+	if err != nil {
 		return err
 	}
 	newKey := key
@@ -229,51 +239,19 @@ func (t *Table) ReplaceRow(key uint32, row *Row) error {
 	if err := t.DeleteRowByKey(key); err != nil {
 		return err
 	}
-	return t.insertRow(newKey, row)
+	return t.insertRow(newKey, (*buf)[:size])
 }
 
-// checkRow reports why a row cannot be stored in the table.
-func (t *Table) checkRow(row *Row) error {
-	if len(row.Values) != len(t.Schema.Columns) {
-		return fmt.Errorf("row has %d values, expected %d columns", len(row.Values), len(t.Schema.Columns))
-	}
-	if pk := t.Schema.PrimaryKey; pk >= 0 && row.Values[pk].IsNull {
-		return fmt.Errorf("primary key %q cannot be NULL", t.Schema.Columns[pk].Name)
-	}
-	size := 0
-	for i, col := range t.Schema.Columns {
-		size++ // NULL flag
-		switch {
-		case row.Values[i].IsNull:
-		case col.Type == ColumnTypeInt:
-			size += 4
-		default:
-			size += 2 + len(row.Values[i].StrVal)
-		}
-	}
-	if size > MaxRowSize {
-		return fmt.Errorf("row too large: %d bytes, maximum is %d", size, MaxRowSize)
-	}
-	return nil
-}
-
-// insertRow stores a row that has passed checkRow.
-func (t *Table) insertRow(key uint32, row *Row) error {
-	bufPtr := serializePool.Get().(*[]byte)
-	buf := *bufPtr
-	rowSize, err := SerializeRow(t.Schema, row, buf)
+// insertRow stores a serialized row, which must not be larger than MaxRowSize.
+func (t *Table) insertRow(key uint32, rowData []byte) error {
+	// Find the leaf node where this key belongs
+	leafPageNum, err := t.findLeaf(key)
 	if err != nil {
-		serializePool.Put(bufPtr)
 		return err
 	}
-	rowData := buf[:rowSize]
-
-	// Find the leaf node where this key belongs
-	leafPageNum := t.findLeaf(key)
 
 	leafPage, err := t.Pager.GetPage(leafPageNum)
 	if err != nil {
-		serializePool.Put(bufPtr)
 		return err
 	}
 
@@ -283,7 +261,6 @@ func (t *Table) insertRow(key uint32, row *Row) error {
 	for i := uint32(0); i < numCells; i++ {
 		cellKey := ReadUint32(leafPage, offset)
 		if cellKey == key {
-			serializePool.Put(bufPtr)
 			return fmt.Errorf("duplicate key: %d", key)
 		}
 		if cellKey > key {
@@ -295,31 +272,28 @@ func (t *Table) insertRow(key uint32, row *Row) error {
 
 	// Try to insert into the leaf
 	if InsertLeafCell(leafPage, key, rowData) {
-		serializePool.Put(bufPtr)
 		t.NumRows++
 		return nil
 	}
 
 	// Leaf is full, need to split
 	if err := t.splitAndInsert(leafPageNum, key, rowData); err != nil {
-		serializePool.Put(bufPtr)
 		return err
 	}
-	serializePool.Put(bufPtr)
 	t.NumRows++
 	return nil
 }
 
 // findLeaf traverses the B-Tree from root to find the leaf node for a key.
-func (t *Table) findLeaf(key uint32) uint32 {
+func (t *Table) findLeaf(key uint32) (uint32, error) {
 	pageNum := t.RootPage
 	for {
 		page, err := t.Pager.GetPage(pageNum)
 		if err != nil {
-			return pageNum
+			return 0, err
 		}
 		if GetNodeType(page) == NodeLeaf {
-			return pageNum
+			return pageNum, nil
 		}
 		pageNum = FindChildForKey(page, key)
 	}
@@ -696,7 +670,10 @@ func (t *Table) ScanRowsInRange(minKey, maxKey uint32) ([]*Row, error) {
 	var rows []*Row
 
 	// Find the leaf that would contain minKey
-	pageNum := t.findLeaf(minKey)
+	pageNum, err := t.findLeaf(minKey)
+	if err != nil {
+		return nil, err
+	}
 
 	for pageNum != NoPage {
 		page, err := t.Pager.GetPage(pageNum)
@@ -734,7 +711,10 @@ func (t *Table) ScanRowsInRange(minKey, maxKey uint32) ([]*Row, error) {
 // It returns ErrKeyNotFound if there is none.
 // Uses a single linear walk with early exit (no allocation).
 func (t *Table) FindRowByKey(key uint32) (*Row, error) {
-	leafPageNum := t.findLeaf(key)
+	leafPageNum, err := t.findLeaf(key)
+	if err != nil {
+		return nil, err
+	}
 	page, err := t.Pager.GetPage(leafPageNum)
 	if err != nil {
 		return nil, err
@@ -767,7 +747,10 @@ func (t *Table) FindRowByKey(key uint32) (*Row, error) {
 // It returns ErrKeyNotFound if there is none.
 // Uses a single linear walk with early exit (no allocation).
 func (t *Table) DeleteRowByKey(key uint32) error {
-	leafPageNum := t.findLeaf(key)
+	leafPageNum, err := t.findLeaf(key)
+	if err != nil {
+		return err
+	}
 	page, err := t.Pager.GetPage(leafPageNum)
 	if err != nil {
 		return err

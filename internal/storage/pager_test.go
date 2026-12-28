@@ -35,6 +35,18 @@ func TestMemoryPager(t *testing.T) {
 	}
 }
 
+// allocateCatalog adds page 0, which must start like a catalog for the file to
+// be opened again.
+func allocateCatalog(t *testing.T, p *Pager) []byte {
+	t.Helper()
+	_, page, err := p.AllocatePage()
+	if err != nil {
+		t.Fatal(err)
+	}
+	WriteUint32(page, catalogMagicOffset, CatalogMagic)
+	return page
+}
+
 func TestFilePager(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "test.db")
@@ -45,11 +57,8 @@ func TestFilePager(t *testing.T) {
 		t.Fatalf("OpenPager: %v", err)
 	}
 
-	_, page, err := p.AllocatePage()
-	if err != nil {
-		t.Fatalf("AllocatePage: %v", err)
-	}
-	copy(page, []byte("testdata"))
+	page := allocateCatalog(t, p)
+	copy(page[4:], []byte("testdata"))
 
 	if err := p.Close(); err != nil {
 		t.Fatalf("Close: %v", err)
@@ -75,8 +84,8 @@ func TestFilePager(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetPage(0) after reopen: %v", err)
 	}
-	if string(page2[:8]) != "testdata" {
-		t.Fatalf("expected 'testdata', got %q", string(page2[:8]))
+	if string(page2[4:12]) != "testdata" {
+		t.Fatalf("expected 'testdata', got %q", string(page2[4:12]))
 	}
 }
 

@@ -83,3 +83,10 @@ func (f osFile) Size() (int64, error) {
 }
 
 func (f osFile) Lock() error { return lockFile(f.File) }
+
+func (f osFile) Close() error {
+	// A child process that is just being started holds copies of all open files
+	// for a moment, and with them the lock, unless it is released first.
+	unlockFile(f.File)
+	return f.File.Close()
+}

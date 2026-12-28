@@ -2,6 +2,7 @@ package storage
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"math/rand"
 	"strings"
@@ -9,6 +10,15 @@ import (
 )
 
 const testDB = "/data/test.db"
+
+// fillPage writes one letter all over a page, except that page 0 starts like a
+// catalog.
+func fillPage(pageNum uint32, page []byte, letter byte) {
+	copy(page, bytes.Repeat([]byte{letter}, PageSize))
+	if pageNum == CatalogPage {
+		WriteUint32(page, catalogMagicOffset, CatalogMagic)
+	}
+}
 
 // commitPages makes the database contain exactly one page per letter of want,
 // which must not be shorter than the database, and commits.
@@ -27,7 +37,7 @@ func commitPages(p *Pager, want string) error {
 		if err != nil {
 			return err
 		}
-		copy(page, bytes.Repeat([]byte{letter}, PageSize))
+		fillPage(uint32(i), page, letter)
 	}
 	return p.CommitTransaction()
 }
@@ -44,10 +54,12 @@ func readPages(fsys fileSystem) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		if n := bytes.Count(page, page[:1]); n != PageSize {
+		letter := page[PageSize-1]
+		want := make([]byte, PageSize)
+		if fillPage(i, want, letter); !bytes.Equal(page, want) {
 			return "", fmt.Errorf("page %d is half written", i)
 		}
-		letters.WriteByte(page[0])
+		letters.WriteByte(letter)
 	}
 	return letters.String(), p.Close()
 }
@@ -187,7 +199,7 @@ func TestSafetyCloseRollsBackOpenTransaction(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	page[0] = 'X'
+	page[PageSize-1] = 'X'
 	if err := p.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -231,11 +243,170 @@ func TestSafetyLeftoverWAL(t *testing.T) {
 	}
 
 	// Stop at the write to the database file, after creating the WAL anew.
-	fsys.steps, fsys.stopAt = 0, 5
-	if err := commitPages(p, "aB"); err == nil || fsys.stoppedFor != testDB {
-		t.Fatalf("err = %v while writing to %q", err, fsys.stoppedFor)
+	fsys.stopAtWriteTo(testDB, 1)
+	if err := commitPages(p, "aB"); err == nil {
+		t.Fatal("expected the commit to stop")
 	}
 	if got, err := readPages(fsys.restart(nil)); err != nil || got != "ab" {
 		t.Errorf("database is %q, want %q, err %v", got, "ab", err)
+	}
+}
+
+// halfCommitted returns the files after a process was killed between two writes
+// to the database file. The state to restore is "ab".
+func halfCommitted(t *testing.T) *crashFS {
+	t.Helper()
+	fsys := newCrashFS()
+	p, err := openPager(fsys, testDB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := commitPages(p, "ab"); err != nil {
+		t.Fatal(err)
+	}
+	fsys.stopAtWriteTo(testDB, 2)
+	if err := commitPages(p, "ABc"); err == nil {
+		t.Fatal("expected the commit to stop")
+	}
+	return fsys.restart(nil)
+}
+
+// TestSafetyLockBeforeRecovery opens a database that another process is about
+// to commit to. Its WAL must not be applied.
+func TestSafetyLockBeforeRecovery(t *testing.T) {
+	fsys := halfCommitted(t)
+	fsys.locked = true
+	if _, err := openPager(fsys, testDB); !errors.Is(err, ErrLocked) {
+		t.Errorf("err = %v, want ErrLocked", err)
+	}
+	if fsys.steps != 0 {
+		t.Errorf("%d operations changed files in use", fsys.steps)
+	}
+}
+
+// TestSafetyFailedRecoveryKeepsWAL lets one operation of the recovery fail while
+// the later ones, such as removing the WAL, would succeed.
+func TestSafetyFailedRecoveryKeepsWAL(t *testing.T) {
+	for failAt := 1; ; failAt++ {
+		fsys := halfCommitted(t)
+		fsys.stopAt, fsys.failOnce = failAt, true
+		_, err := readPages(fsys)
+		if fsys.steps < failAt {
+			return
+		}
+		if err == nil {
+			t.Errorf("failure at step %d was not reported", failAt)
+		}
+		if got, err := readPages(fsys); err != nil || got != "ab" {
+			t.Errorf("failure at step %d: database is %q, want %q, err %v", failAt, got, "ab", err)
+		}
+	}
+}
+
+// TestSafetyWALOfAnotherFile replaces the database file while a WAL is left.
+// Restoring would fill the new file with pages of the old one.
+func TestSafetyWALOfAnotherFile(t *testing.T) {
+	small := bytes.Repeat([]byte{'z'}, PageSize)
+	fillPage(0, small, 'z')
+	for name, content := range map[string][]byte{"deleted": nil, "older copy": small} {
+		fsys := halfCommitted(t)
+		fsys.files[testDB] = &crashFile{content: content}
+		if _, err := openPager(fsys, testDB); err == nil {
+			t.Errorf("%s: expected an error", name)
+		}
+		if !bytes.Equal(fsys.files[testDB].content, content) || fsys.files[WALFilename(testDB)] == nil {
+			t.Errorf("%s: files were changed", name)
+		}
+	}
+}
+
+// TestSafetyForeignFiles: neither the file of another program nor what lies
+// next to it may be changed.
+func TestSafetyForeignFiles(t *testing.T) {
+	sqlite := append([]byte("SQLite format 3\x00"), make([]byte, PageSize-16)...)
+	for _, tt := range []struct {
+		name          string
+		db, wal       []byte
+		isNotDatabase bool
+	}{
+		{"SQLite with an empty WAL", sqlite, []byte{}, true},
+		{"SQLite with a short WAL", sqlite, []byte("x"), true},
+		{"short text", []byte("hi"), []byte("hi"), true},
+		{"text of no particular size", []byte("hello, my notes"), nil, true},
+		{"too large", append(bytes.Clone(sqlite), make([]byte, MaxPages*PageSize)...), nil, true},
+		{"zeros", make([]byte, PageSize), nil, true},
+		{"new database next to an empty file", []byte{}, []byte{}, false},
+		{"new database next to another file", []byte{}, []byte("hi"), false},
+		{"new database next to a huge file", []byte{}, append([]byte("huge"), make([]byte, walMaxSize)...), false},
+		{"new database next to an old WAL", []byte{}, []byte("\x00LAW\x01\x00\x00\x00"), false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			fsys := newCrashFS()
+			fsys.files[testDB] = &crashFile{content: tt.db}
+			if tt.wal != nil {
+				fsys.files[WALFilename(testDB)] = &crashFile{content: tt.wal}
+			}
+			_, err := openPager(fsys, testDB)
+			if wantErr := len(tt.db)+len(tt.wal) > 0; (err != nil) != wantErr || errors.Is(err, ErrNotDatabase) != tt.isNotDatabase {
+				t.Errorf("err = %v, want an error: %v, ErrNotDatabase: %v", err, wantErr, tt.isNotDatabase)
+			}
+			if fsys.steps > 0 {
+				t.Errorf("%d operations changed files", fsys.steps)
+			}
+		})
+	}
+}
+
+// TestSafetyReadFailureInTree lets each read of a page fail once. Taking an
+// inner node for a leaf would lose rows.
+func TestSafetyReadFailureInTree(t *testing.T) {
+	disk := newCrashFS()
+	p, err := openPager(disk, testDB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	catalog, page, err := p.AllocatePage()
+	if err != nil {
+		t.Fatal(err)
+	}
+	fillPage(catalog, page, 0)
+	table, err := InitTable(newTextTable(t, 0).Schema, p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for id := range 100 {
+		if err := table.InsertRow(textRow(id*2, 400)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := p.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	for name, run := range map[string]func() error{
+		"find":    func() error { _, err := table.FindRowByKey(100); return err },
+		"scan":    func() error { _, err := table.ScanRows(); return err },
+		"range":   func() error { _, err := table.ScanRowsInRange(100, 120); return err },
+		"insert":  func() error { return table.InsertRow(textRow(101, 1)) },
+		"delete":  func() error { return table.DeleteRowByKey(100) },
+		"replace": func() error { return table.ReplaceRow(100, textRow(103, 1)) },
+	} {
+		for failAt := 1; ; failAt++ {
+			fsys := disk.restart(nil)
+			if table.Pager, err = openPager(fsys, testDB); err != nil {
+				t.Fatal(err)
+			}
+			fsys.reads, fsys.failReadAt = 0, failAt
+			err := run()
+			if fsys.reads < failAt {
+				if err != nil {
+					t.Errorf("%s without a failure: %v", name, err)
+				}
+				break
+			}
+			if !errors.Is(err, errStopped) {
+				t.Errorf("%s, read %d fails: err = %v", name, failAt, err)
+			}
+		}
 	}
 }

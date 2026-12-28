@@ -8,7 +8,7 @@ import (
 	"testing"
 )
 
-func TestDecodeWAL(t *testing.T) {
+func TestSafetyDecodeWAL(t *testing.T) {
 	page := bytes.Repeat([]byte{'b'}, PageSize)
 	whole := encodeWAL(databaseImage{numPages: 3, pages: map[uint32][]byte{1: page}})
 	edit := func(change func(data []byte) []byte) []byte { return change(bytes.Clone(whole)) }
@@ -28,7 +28,8 @@ func TestDecodeWAL(t *testing.T) {
 		{"length written, content not", make([]byte, len(whole)), false, false},
 		{"record not written", edit(func(d []byte) []byte { clear(d[walHeaderSize:]); return d }), false, false},
 		{"database size not written", edit(func(d []byte) []byte { d[walDBPagesOff] = 0; return d }), false, false},
-		{"other format version", edit(func(d []byte) []byte { d[walVersionOff] = 1; return d }), false, true},
+		{"first format", edit(func(d []byte) []byte { WriteUint32(d, walMagicOff, walMagicOld); return d }), false, true},
+		{"other short file", []byte("hi"), false, true},
 		{"other file", []byte("important notes, not a WAL"), false, true},
 	}
 	for _, tt := range tests {
@@ -54,9 +55,9 @@ func TestPagerTransactionCommit(t *testing.T) {
 	}
 
 	// Write initial data
-	_, page, _ := p.AllocatePage()
-	copy(page, []byte("initial"))
-	if err := p.Flush(); err != nil {
+	page := allocateCatalog(t, p)
+	copy(page[4:], []byte("initial"))
+	if err := p.flush(); err != nil {
 		t.Fatalf("Flush: %v", err)
 	}
 
@@ -66,7 +67,7 @@ func TestPagerTransactionCommit(t *testing.T) {
 	}
 
 	// Modify page
-	copy(page, []byte("modified"))
+	copy(page[4:], []byte("modified"))
 
 	// Commit
 	if err := p.CommitTransaction(); err != nil {
@@ -90,8 +91,8 @@ func TestPagerTransactionCommit(t *testing.T) {
 	defer func() { _ = p2.Close() }()
 
 	page2, _ := p2.GetPage(0)
-	if string(page2[:8]) != "modified" {
-		t.Fatalf("expected 'modified' after commit, got %q", string(page2[:8]))
+	if string(page2[4:12]) != "modified" {
+		t.Fatalf("expected 'modified' after commit, got %q", string(page2[4:12]))
 	}
 }
 
@@ -105,9 +106,9 @@ func TestPagerTransactionRollback(t *testing.T) {
 	}
 
 	// Write initial data
-	_, page, _ := p.AllocatePage()
-	copy(page, []byte("initial"))
-	if err := p.Flush(); err != nil {
+	page := allocateCatalog(t, p)
+	copy(page[4:], []byte("initial"))
+	if err := p.flush(); err != nil {
 		t.Fatalf("Flush: %v", err)
 	}
 
@@ -117,7 +118,7 @@ func TestPagerTransactionRollback(t *testing.T) {
 	}
 
 	// Modify page
-	copy(page, []byte("modified"))
+	copy(page[4:], []byte("modified"))
 
 	// Rollback
 	if err := p.RollbackTransaction(); err != nil {
@@ -126,8 +127,8 @@ func TestPagerTransactionRollback(t *testing.T) {
 
 	// Page should be restored
 	page, _ = p.GetPage(0)
-	if string(page[:7]) != "initial" {
-		t.Fatalf("expected 'initial' after rollback, got %q", string(page[:7]))
+	if string(page[4:11]) != "initial" {
+		t.Fatalf("expected 'initial' after rollback, got %q", string(page[4:11]))
 	}
 
 	// WAL should be removed
@@ -142,8 +143,8 @@ func TestMemoryPagerTransaction(t *testing.T) {
 	p := NewMemoryPager()
 
 	// Write initial data
-	_, page, _ := p.AllocatePage()
-	copy(page, []byte("initial"))
+	page := allocateCatalog(t, p)
+	copy(page[4:], []byte("initial"))
 
 	// Begin transaction
 	if err := p.BeginTransaction(); err != nil {
@@ -151,7 +152,7 @@ func TestMemoryPagerTransaction(t *testing.T) {
 	}
 
 	// Modify page
-	copy(page, []byte("modified"))
+	copy(page[4:], []byte("modified"))
 
 	// Rollback
 	if err := p.RollbackTransaction(); err != nil {
@@ -160,7 +161,7 @@ func TestMemoryPagerTransaction(t *testing.T) {
 
 	// Page should be restored
 	page, _ = p.GetPage(0)
-	if string(page[:7]) != "initial" {
-		t.Fatalf("expected 'initial' after rollback, got %q", string(page[:7]))
+	if string(page[4:11]) != "initial" {
+		t.Fatalf("expected 'initial' after rollback, got %q", string(page[4:11]))
 	}
 }

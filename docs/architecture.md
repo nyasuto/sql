@@ -148,7 +148,7 @@ ASTを受け取り、Storage Engineに対して実際のデータ操作を行う
 - **ファイルモード**: OS ファイルに対してページ単位で `ReadAt`/`WriteAt`
 - **ページキャッシュ**: 一度読み込んだページはメモリに保持
 - **ページの追加**: `AllocatePage()` だけが新しいページを作る。`GetPage()` は存在しないページをエラーにする
-- **書き出し**: ディスクへの書き込みは `Flush()` の1か所だけで、`CommitTransaction()` も `Close()` もここを通る。変更のあるページをWALで守りながら書き、全部書けるか、何も変わらないかのどちらかになる
+- **書き出し**: ディスクへの書き込みは `flush()` の1か所だけで、`CommitTransaction()` も `Close()` もここを通る。変更のあるページをWALで守りながら書き、全部書けるか、何も変わらないかのどちらかになる
 - **ロック**: 開いている間はファイルをロックし、2つ目の `OpenPager` は `ErrLocked` になる（Windowsを除く）
 - **トランザクション**: `BeginTransaction()` / `CommitTransaction()` / `RollbackTransaction()` でWALベースのトランザクション制御
 

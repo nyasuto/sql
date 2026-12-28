@@ -22,6 +22,11 @@ type crashFS struct {
 	failOnce   bool                  // later steps succeed again
 	wroteTo    []string              // file name of each WriteAt that succeeded
 	stoppedFor string                // name of the file whose operation failed
+
+	stopWrites map[string]int // stop at this many writes to a file from now on
+	locked     bool           // files are open in another process
+	reads      int
+	failReadAt int // read that fails, 0 for none
 }
 
 type crashFile struct {
@@ -32,6 +37,11 @@ type crashFile struct {
 
 func newCrashFS() *crashFS {
 	return &crashFS{files: map[string]*crashFile{}, syncedDir: map[string]*crashFile{}}
+}
+
+// stopAtWriteTo stops at the nth write to a file from now on.
+func (c *crashFS) stopAtWriteTo(name string, n int) {
+	c.stopWrites = map[string]int{name: n}
 }
 
 // step counts an operation and reports whether it fails.
@@ -139,6 +149,11 @@ func writeTo(p []byte, off int64) func([]byte) []byte {
 }
 
 func (h *crashHandle) WriteAt(p []byte, off int64) (int, error) {
+	if n := h.fs.stopWrites[h.name]; n > 0 {
+		if h.fs.stopWrites[h.name] = n - 1; n == 1 {
+			h.fs.stopAt = h.fs.steps + 1
+		}
+	}
 	if err := h.fs.step(h.name); err != nil {
 		if h.fs.steps == h.fs.stopAt {
 			h.change(writeTo(p[:len(p)/2], off)) // a torn write
@@ -173,9 +188,18 @@ func (h *crashHandle) Sync() error {
 }
 
 func (h *crashHandle) ReadAt(p []byte, off int64) (int, error) {
+	if h.fs.reads++; h.fs.reads == h.fs.failReadAt {
+		return 0, errStopped
+	}
 	return bytes.NewReader(h.f.content).ReadAt(p, off)
 }
 
 func (h *crashHandle) Size() (int64, error) { return int64(len(h.f.content)), nil }
-func (h *crashHandle) Lock() error          { return nil }
 func (h *crashHandle) Close() error         { return nil }
+
+func (h *crashHandle) Lock() error {
+	if h.fs.locked {
+		return ErrLocked
+	}
+	return nil
+}
