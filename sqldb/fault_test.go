@@ -33,7 +33,7 @@ func TestSafetyFirstCommitFails(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "a.db")
 	db := open(t, path)
 	restore := failWritesBeyond(t, 4096) // only the first page fits
-	err := db.Exec("CREATE TABLE t (id INTEGER PRIMARY KEY)")
+	_, err := db.Exec("CREATE TABLE t (id INTEGER PRIMARY KEY)")
 	_ = db.Close()
 	restore()
 	if err == nil {
@@ -68,7 +68,7 @@ func TestSafetyRecoverUnderAnotherName(t *testing.T) {
 
 	db = open(t, link)
 	restore := failWritesBeyond(t, uint64(info.Size()))
-	err = db.Exec("INSERT INTO t VALUES (5, ?)", row)
+	_, err = db.Exec("INSERT INTO t VALUES (5, ?)", row)
 	_ = db.Close()
 	restore()
 	if err == nil {
@@ -88,7 +88,7 @@ func TestSafetyFailedCommitReportsErrors(t *testing.T) {
 		mustExec(t, db, "INSERT INTO t VALUES (?, ?)", i, strings.Repeat("x", 1000))
 	}
 	restore := failWritesBeyond(t, 30000)
-	err := db.Exec("INSERT INTO t VALUES (100, ?)", strings.Repeat("x", 1000))
+	_, err := db.Exec("INSERT INTO t VALUES (100, ?)", strings.Repeat("x", 1000))
 	restore()
 	if err == nil {
 		t.Fatal("expected the commit to fail")
@@ -96,7 +96,7 @@ func TestSafetyFailedCommitReportsErrors(t *testing.T) {
 	if rows, err := db.Query("SELECT s FROM t WHERE id = 1"); err == nil {
 		t.Errorf("Query returned %d rows and no error", rows.Len())
 	}
-	if err := db.Exec("DELETE FROM t WHERE id = 1"); err == nil {
+	if _, err := db.Exec("DELETE FROM t WHERE id = 1"); err == nil {
 		t.Error("Exec should fail")
 	}
 }
@@ -111,7 +111,7 @@ func TestSafetyRecoverAfterChdir(t *testing.T) {
 	mustExec(t, db, "INSERT INTO t VALUES (1, 'x')")
 	t.Chdir(t.TempDir())
 	restore := failWritesBeyond(t, 8192+100)
-	err := db.Exec("INSERT INTO t VALUES (2, ?)", strings.Repeat("x", 4060))
+	_, err := db.Exec("INSERT INTO t VALUES (2, ?)", strings.Repeat("x", 4060))
 	_ = db.Close()
 	restore()
 	if err == nil {

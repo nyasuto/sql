@@ -457,6 +457,29 @@ func TestSafetyParseRejectsMalformedStatement(t *testing.T) {
 	}
 }
 
+// TestParseReservedNames lists the words again, so that none is dropped from
+// reserved without becoming a keyword.
+func TestParseReservedNames(t *testing.T) {
+	words := []string{
+		"as", "between", "distinct", "group", "having", "in", "index", "inner", "join", "left", "on", "outer",
+	}
+	for _, word := range words {
+		for _, sql := range []string{"CREATE TABLE t (id INTEGER, " + word + " TEXT)", "CREATE TABLE " + word + " (id INTEGER)"} {
+			if _, err := NewParser(sql).Parse(); err == nil {
+				t.Errorf("Parse(%q): expected an error", sql)
+			}
+		}
+	}
+	// A database written by an earlier version may have such names.
+	for word := range reserved {
+		for _, sql := range []string{"SELECT " + word + " FROM t WHERE " + word + " = 1", "DROP TABLE " + word} {
+			if _, err := NewParser(sql).Parse(); err != nil {
+				t.Errorf("Parse(%q): %v", sql, err)
+			}
+		}
+	}
+}
+
 func TestParsePlaceholders(t *testing.T) {
 	evil := "x'); DROP TABLE t; --"
 	stmt, err := NewParser("INSERT INTO t VALUES (?, '?', ?, ?)",

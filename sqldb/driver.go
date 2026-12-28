@@ -114,12 +114,7 @@ type connTx struct{ conn *conn }
 func (t connTx) Commit() error {
 	tx := t.conn.tx
 	t.conn.tx = nil
-	err := tx.Commit()
-	if err != nil {
-		// database/sql does not call Rollback after a failed Commit.
-		_ = tx.Rollback()
-	}
-	return err
+	return tx.Commit()
 }
 
 func (t connTx) Rollback() error {
@@ -133,16 +128,16 @@ func (c *conn) ExecContext(ctx context.Context, query string, named []driver.Nam
 	if err != nil {
 		return nil, err
 	}
-	var n int
+	var result Result
 	if c.tx != nil {
-		n, err = c.tx.exec(query, args)
+		result, err = c.tx.Exec(query, args...)
 	} else {
-		n, err = c.db.exec(ctx, query, args)
+		result, err = c.db.exec(ctx, query, args)
 	}
 	if err != nil {
 		return nil, err
 	}
-	return execResult(n), nil
+	return driverResult{result.RowsAffected}, nil
 }
 
 func (c *conn) QueryContext(ctx context.Context, query string, named []driver.NamedValue) (driver.Rows, error) {
@@ -173,11 +168,12 @@ func positional(named []driver.NamedValue) ([]any, error) {
 	return args, nil
 }
 
-type execResult int
+// driverResult has methods where Result has fields.
+type driverResult struct{ rowsAffected int64 }
 
-func (r execResult) RowsAffected() (int64, error) { return int64(r), nil }
+func (r driverResult) RowsAffected() (int64, error) { return r.rowsAffected, nil }
 
-func (r execResult) LastInsertId() (int64, error) {
+func (r driverResult) LastInsertId() (int64, error) {
 	return 0, errors.New("sqldb: LastInsertId is not supported")
 }
 

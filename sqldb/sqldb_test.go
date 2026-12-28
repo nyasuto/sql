@@ -32,7 +32,7 @@ func openMemory(t *testing.T, schema ...string) *DB {
 }
 
 type execer interface {
-	Exec(query string, args ...any) error
+	Exec(query string, args ...any) (Result, error)
 }
 
 type querier interface {
@@ -41,7 +41,7 @@ type querier interface {
 
 func mustExec(t *testing.T, e execer, query string, args ...any) {
 	t.Helper()
-	if err := e.Exec(query, args...); err != nil {
+	if _, err := e.Exec(query, args...); err != nil {
 		t.Fatalf("Exec(%q, %v): %v", query, args, err)
 	}
 }
@@ -128,7 +128,7 @@ func TestArgTypes(t *testing.T) {
 
 	mustExec(t, db, "DELETE FROM t")
 	for _, bad := range []any{1.5, []byte("x"), time.Now(), int64(1) << 31, uint64(1) << 63, "abc", struct{}{}} {
-		if err := db.Exec("INSERT INTO t (n) VALUES (?)", bad); err == nil {
+		if _, err := db.Exec("INSERT INTO t (n) VALUES (?)", bad); err == nil {
 			t.Errorf("Exec with %T(%v): expected error", bad, bad)
 		}
 	}
@@ -203,7 +203,7 @@ func TestScan(t *testing.T) {
 	}
 
 	rows := row()
-	if rows.Len() != 1 || rows.Next() || rows.Next() || rows.Scan(&a, &a, &a, &a) == nil {
+	if rows.Len() != 1 || rows.Next() || rows.Scan(&a, &a, &a, &a) == nil {
 		t.Error("rows should be exhausted after one row")
 	}
 }
@@ -214,7 +214,7 @@ func TestSafetyRejectedStatements(t *testing.T) {
 		"SELECT * FROM t", "BEGIN", "COMMIT", "ROLLBACK", "", "nonsense",
 		"INSERT INTO t VALUES (?)", "DELETE FROM t; DELETE FROM t", "DELETE FROM t WHER id = 9",
 	} {
-		if err := db.Exec(query); err == nil {
+		if _, err := db.Exec(query); err == nil {
 			t.Errorf("Exec(%q): expected error", query)
 		}
 	}
@@ -235,11 +235,44 @@ func TestSafetyFailedExecChangesNothing(t *testing.T) {
 	}
 	before := queryAll(t, db, "SELECT * FROM t")
 	// Row 1 becomes 9, then row 2 collides with it.
-	if err := db.Exec("UPDATE t SET id = 9"); err == nil {
+	if _, err := db.Exec("UPDATE t SET id = 9"); err == nil {
 		t.Fatal("expected duplicate key error")
 	}
 	if got := queryAll(t, db, "SELECT * FROM t"); !reflect.DeepEqual(got, before) {
 		t.Errorf("rows = %v, want %v", got, before)
+	}
+}
+
+func TestExecResult(t *testing.T) {
+	db := openMemory(t)
+	for _, tt := range []struct {
+		query string
+		want  int64
+	}{
+		{"CREATE TABLE t (id INTEGER PRIMARY KEY, n INTEGER)", 0},
+		{"INSERT INTO t VALUES (1, 5)", 1},
+		{"INSERT INTO t VALUES (2, 6)", 1},
+		{"UPDATE t SET n = 5", 2},
+		{"UPDATE t SET n = 7 WHERE id = 3", 0},
+		{"DELETE FROM t WHERE id = 1", 1},
+	} {
+		result, err := db.Exec(tt.query)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if result.RowsAffected != tt.want {
+			t.Errorf("%s: RowsAffected = %d, want %d", tt.query, result.RowsAffected, tt.want)
+		}
+	}
+}
+
+func TestDuplicateKey(t *testing.T) {
+	db := openMemory(t, "CREATE TABLE t (id INTEGER PRIMARY KEY)", "INSERT INTO t VALUES ('-5')", "INSERT INTO t VALUES (1)")
+	for _, query := range []string{"INSERT INTO t VALUES ('-5')", "UPDATE t SET id = '-5' WHERE id = 1"} {
+		_, err := db.Exec(query)
+		if !errors.Is(err, ErrDuplicateKey) || !strings.HasSuffix(err.Error(), " -5") {
+			t.Errorf("%s: err = %v, want ErrDuplicateKey for -5", query, err)
+		}
 	}
 }
 
@@ -266,8 +299,9 @@ func TestTx(t *testing.T) {
 	if err := tx.Commit(); err != nil {
 		t.Fatal(err)
 	}
+	_, execErr := tx.Exec("DELETE FROM t")
 	for name, err := range map[string]error{
-		"Commit": tx.Commit(), "Rollback": tx.Rollback(), "Exec": tx.Exec("DELETE FROM t"),
+		"Commit": tx.Commit(), "Rollback": tx.Rollback(), "Exec": execErr,
 	} {
 		if !errors.Is(err, ErrTxDone) {
 			t.Errorf("%s after Commit = %v, want ErrTxDone", name, err)
@@ -282,14 +316,14 @@ func TestTx(t *testing.T) {
 
 	tx = begin()
 	mustExec(t, tx, "INSERT INTO t VALUES (3)")
-	if err := tx.Exec("INSERT INTO t VALUES (3)"); err == nil {
+	if _, err := tx.Exec("INSERT INTO t VALUES (3)"); err == nil {
 		t.Error("expected duplicate key error")
 	}
 	if err := tx.Commit(); !errors.Is(err, ErrTxFailed) {
 		t.Errorf("Commit after a failed Exec = %v, want ErrTxFailed", err)
 	}
-	if err := tx.Rollback(); err != nil {
-		t.Fatal(err)
+	if err := tx.Rollback(); !errors.Is(err, ErrTxDone) {
+		t.Errorf("Rollback after a failed Commit = %v, want ErrTxDone", err)
 	}
 	if n := count(t, db, "t"); n != 2 {
 		t.Errorf("table has %d rows, want 2", n)
@@ -316,7 +350,10 @@ func TestClosed(t *testing.T) {
 		t.Fatal(err)
 	}
 	waiting := make(chan error)
-	go func() { waiting <- db.Exec("DELETE FROM t") }()
+	go func() {
+		_, err := db.Exec("DELETE FROM t")
+		waiting <- err
+	}()
 	if err := db.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -358,13 +395,13 @@ func TestSafetyConcurrentLoans(t *testing.T) {
 		}
 		defer func() { _ = tx.Rollback() }()
 		rows, err := tx.Query("SELECT id FROM books WHERE id = ? AND borrower IS NULL", book)
-		if err != nil || rows.Len() == 0 {
+		if err != nil || !rows.Next() {
 			return err
 		}
-		if err := tx.Exec("UPDATE books SET borrower = ? WHERE id = ?", borrower, book); err != nil {
+		if _, err := tx.Exec("UPDATE books SET borrower = ? WHERE id = ?", borrower, book); err != nil {
 			return err
 		}
-		if err := tx.Exec("INSERT INTO loans VALUES (?, ?)", book, borrower); err != nil {
+		if _, err := tx.Exec("INSERT INTO loans VALUES (?, ?)", book, borrower); err != nil {
 			return err
 		}
 		return tx.Commit()

@@ -51,7 +51,7 @@ func TestSafetyForeignFile(t *testing.T) {
 		t.Errorf("err = %v, want ErrNotDatabase", err)
 	}
 	if err == nil {
-		_ = db.Exec("CREATE TABLE t (id INTEGER PRIMARY KEY)")
+		_, _ = db.Exec("CREATE TABLE t (id INTEGER PRIMARY KEY)")
 		_ = db.Close()
 	}
 	if now, _ := os.ReadFile(path); !bytes.Equal(now, data) {
@@ -82,7 +82,7 @@ func TestSafetyTooManyTables(t *testing.T) {
 		db := openMemory(t, "CREATE TABLE keep (id INTEGER PRIMARY KEY)", "INSERT INTO keep VALUES (1)")
 		for i := 0; ; i++ {
 			name := fmt.Sprintf("t%0*d", length-1, i)
-			if err := db.Exec("CREATE TABLE " + name + " (id INTEGER PRIMARY KEY, title TEXT)"); err != nil {
+			if _, err := db.Exec("CREATE TABLE " + name + " (id INTEGER PRIMARY KEY, title TEXT)"); err != nil {
 				break
 			}
 		}
@@ -109,7 +109,7 @@ func TestSafetyWhereComparesAsColumnType(t *testing.T) {
 func TestSafetyNullPrimaryKey(t *testing.T) {
 	db := openMemory(t, "CREATE TABLE t (id INTEGER PRIMARY KEY, s TEXT)", "INSERT INTO t VALUES (1, 'x')")
 	for _, query := range []string{"INSERT INTO t (s) VALUES ('no id')", "UPDATE t SET id = NULL"} {
-		if err := db.Exec(query); err == nil {
+		if _, err := db.Exec(query); err == nil {
 			t.Errorf("%s: a row without a primary key was stored as key 0", query)
 		}
 	}
@@ -120,7 +120,7 @@ func TestSafetyNullPrimaryKey(t *testing.T) {
 func TestSafetyUnknownColumn(t *testing.T) {
 	db := openMemory(t, "CREATE TABLE t (id INTEGER PRIMARY KEY, n INTEGER)")
 	for _, where := range []string{"nosuch = 1", "id = 100 AND nosuch = 1", "nosuch IS NULL OR n = 1", "n LIKE nosuch", "nosuch IS NOT NULL"} {
-		if err := db.Exec("DELETE FROM t WHERE " + where); err == nil || !strings.Contains(err.Error(), "nosuch") {
+		if _, err := db.Exec("DELETE FROM t WHERE " + where); err == nil || !strings.Contains(err.Error(), "nosuch") {
 			t.Errorf("%s: err = %v, want one about the column", where, err)
 		}
 	}
@@ -182,11 +182,11 @@ func TestBigIntegerInTextColumn(t *testing.T) {
 // errors end up in logs.
 func TestErrorHidesValue(t *testing.T) {
 	db := openMemory(t, "CREATE TABLE t (id INTEGER PRIMARY KEY, n INTEGER)")
-	err := db.Exec("INSERT INTO t VALUES (1, ?)", "secret-token")
+	_, err := db.Exec("INSERT INTO t VALUES (1, ?)", "secret-token")
 	if err == nil || strings.Contains(err.Error(), "secret-token") || !strings.Contains(err.Error(), `"n"`) {
 		t.Errorf("err = %v, want one that names the column but not the value", err)
 	}
-	err = db.Exec("INSERT INTO t VALUES (1, ?)", "4111111111111111")
+	_, err = db.Exec("INSERT INTO t VALUES (1, ?)", "4111111111111111")
 	if err == nil || strings.Contains(err.Error(), "4111") || !strings.Contains(err.Error(), `"n"`) {
 		t.Errorf("err = %v, want one that names the column but not the value", err)
 	}
@@ -201,13 +201,13 @@ func TestSafetyFailedTxExec(t *testing.T) {
 			t.Fatal(err)
 		}
 		mustExec(t, tx, "INSERT INTO t VALUES (1)")
-		if err := tx.Exec(query); err == nil {
+		if _, err := tx.Exec(query); err == nil {
 			t.Fatalf("%s: expected an error", query)
 		}
 		if err := tx.Commit(); !errors.Is(err, ErrTxFailed) {
 			t.Errorf("%s: Commit = %v, want ErrTxFailed", query, err)
 		}
-		_ = tx.Rollback()
+		// No Rollback: the DB must not stay locked by the failed Commit.
 		if n := count(t, db, "t"); n != 0 {
 			t.Errorf("%s: %d rows, want 0", query, n)
 		}
@@ -224,14 +224,26 @@ func TestSafetyCommitFailsBeforeWriting(t *testing.T) {
 	if err := os.Mkdir(wal, 0700); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.Exec("INSERT INTO t VALUES (1)"); err == nil {
+	if _, err := db.Exec("INSERT INTO t VALUES (1)"); err == nil {
+		t.Fatal("expected the commit to fail")
+	}
+	// Exec would hide a Tx.Commit that does not end the transaction.
+	tx, err := db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustExec(t, tx, "INSERT INTO t VALUES (1)")
+	if err := tx.Commit(); err == nil {
 		t.Fatal("expected the commit to fail")
 	}
 	if err := os.Remove(wal); err != nil {
 		t.Fatal(err)
 	}
 	done := make(chan error, 1)
-	go func() { done <- db.Exec("INSERT INTO t VALUES (2)") }()
+	go func() {
+		_, err := db.Exec("INSERT INTO t VALUES (2)")
+		done <- err
+	}()
 	select {
 	case err := <-done:
 		if err != nil {

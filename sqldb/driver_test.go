@@ -125,8 +125,12 @@ func TestDriverTx(t *testing.T) {
 	if tx, err = db.Begin(); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := tx.Exec("DELETE FROM t"); err != nil {
+	result, err := tx.Exec("DELETE FROM t")
+	if err != nil {
 		t.Fatal(err)
+	}
+	if n, err := result.RowsAffected(); err != nil || n != 1 {
+		t.Errorf("DELETE affected %d rows, err %v, want 1", n, err)
 	}
 	if err := tx.Rollback(); err != nil {
 		t.Fatal(err)
