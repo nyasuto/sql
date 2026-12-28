@@ -457,6 +457,29 @@ func TestSafetyParseRejectsMalformedStatement(t *testing.T) {
 	}
 }
 
+func TestParseReservedNames(t *testing.T) {
+	for _, sql := range []string{
+		"CREATE TABLE t (id INTEGER, group TEXT)",
+		"CREATE TABLE t (Index TEXT)",
+		"CREATE TABLE join (id INTEGER)",
+	} {
+		if _, err := NewParser(sql).Parse(); err == nil || !strings.Contains(err.Error(), "reserved") {
+			t.Errorf("Parse(%q) error = %v, want one about a reserved name", sql, err)
+		}
+	}
+	// A database written by an earlier version may have such columns.
+	for _, sql := range []string{"SELECT group FROM t WHERE index = 1", "DROP TABLE join"} {
+		if _, err := NewParser(sql).Parse(); err != nil {
+			t.Errorf("Parse(%q): %v", sql, err)
+		}
+	}
+	for word := range reserved {
+		if LookupKeyword(word) != TokenIdent {
+			t.Errorf("%s is a keyword now and need not be reserved", word)
+		}
+	}
+}
+
 func TestParsePlaceholders(t *testing.T) {
 	evil := "x'); DROP TABLE t; --"
 	stmt, err := NewParser("INSERT INTO t VALUES (?, '?', ?, ?)",

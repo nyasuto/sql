@@ -3,6 +3,7 @@ package compiler
 import (
 	"fmt"
 	"strconv"
+	"strings"
 )
 
 type Parser struct {
@@ -293,8 +294,8 @@ func (p *Parser) parseCreateTable() (*CreateTableStatement, error) {
 
 	stmt := &CreateTableStatement{}
 
-	if p.current.Type != TokenIdent {
-		return nil, fmt.Errorf("expected table name, got %q", p.current.Literal)
+	if err := p.checkNewName("table"); err != nil {
+		return nil, err
 	}
 	stmt.TableName = p.current.Literal
 	p.nextToken()
@@ -327,11 +328,23 @@ func (p *Parser) parseCreateTable() (*CreateTableStatement, error) {
 	return stmt, nil
 }
 
+// checkNewName checks the current token as the name of a new table or column.
+func (p *Parser) checkNewName(kind string) error {
+	name := p.current.Literal
+	if p.current.Type != TokenIdent {
+		return fmt.Errorf("expected %s name, got %q", kind, name)
+	}
+	if reserved[strings.ToUpper(name)] {
+		return fmt.Errorf("%q is reserved for a later version and cannot be a %s name", name, kind)
+	}
+	return nil
+}
+
 func (p *Parser) parseColumnDef() (ColumnDef, error) {
 	col := ColumnDef{}
 
-	if p.current.Type != TokenIdent {
-		return col, fmt.Errorf("expected column name, got %q", p.current.Literal)
+	if err := p.checkNewName("column"); err != nil {
+		return col, err
 	}
 	col.Name = p.current.Literal
 	p.nextToken()

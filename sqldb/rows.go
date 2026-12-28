@@ -9,14 +9,18 @@ import (
 	"strconv"
 )
 
-// Rows is the result of Query. Call Next before each row:
+// Rows is the result of Query. Call Next before each row, and Err after the
+// last one:
 //
+//	defer rows.Close()
 //	for rows.Next() {
 //		var title string
 //		if err := rows.Scan(&title); err != nil { ... }
 //	}
+//	if err := rows.Err(); err != nil { ... }
 //
-// The rows are held in memory, so there is nothing to close.
+// The rows are read completely before Query returns, so Err and Close always
+// return nil at present. A later version may read them as Next is called.
 type Rows struct {
 	columns []string
 	values  [][]any
@@ -25,9 +29,6 @@ type Rows struct {
 
 // Columns returns the column names.
 func (r *Rows) Columns() []string { return slices.Clone(r.columns) }
-
-// Len returns the number of rows, regardless of how many have been read.
-func (r *Rows) Len() int { return len(r.values) }
 
 // Next moves to the next row, starting with the first. It returns false when
 // there are no more rows.
@@ -38,6 +39,17 @@ func (r *Rows) Next() bool {
 	}
 	r.next++
 	return true
+}
+
+// Err returns the error that made Next return false, or nil if there were no
+// more rows.
+func (r *Rows) Err() error { return nil }
+
+// Close ends the reading; Next returns false from then on. Closing twice is
+// allowed.
+func (r *Rows) Close() error {
+	r.next = len(r.values) + 1
+	return nil
 }
 
 // Scan copies the current row into dest, one pointer per column.

@@ -9,43 +9,38 @@ import (
 // Tx is an open transaction.
 //
 // If Exec fails, the statement may have been applied in part, so the
-// transaction can only be rolled back: Exec, Query and Commit return
-// ErrTxFailed from then on.
+// transaction can only be rolled back: Exec and Query return ErrTxFailed from
+// then on, and Commit rolls back and returns ErrTxFailed.
 type Tx struct {
 	db     *DB
 	failed bool // guarded by db.mu
 }
 
 // Exec runs a statement in the transaction. See DB.Exec.
-func (tx *Tx) Exec(query string, args ...any) error {
-	_, err := tx.exec(query, args)
-	return err
-}
-
-func (tx *Tx) exec(query string, args []any) (int, error) {
+func (tx *Tx) Exec(query string, args ...any) (Result, error) {
 	stmt, err := parseExec(query, args)
 	if err != nil {
 		tx.db.mu.Lock()
 		defer tx.db.mu.Unlock()
 		tx.failed = true
-		return 0, err
+		return Result{}, err
 	}
 	return tx.run(stmt)
 }
 
-func (tx *Tx) run(stmt compiler.Statement) (int, error) {
+func (tx *Tx) run(stmt compiler.Statement) (Result, error) {
 	tx.db.mu.Lock()
 	defer tx.db.mu.Unlock()
 	if err := tx.check(); err != nil {
-		return 0, err
+		return Result{}, err
 	}
 	tx.failed = true // stays set if the engine returns an error or panics
 	result, err := tx.db.vm.Run(stmt)
 	if err != nil {
-		return 0, fmt.Errorf("sqldb: %w", err)
+		return Result{}, fmt.Errorf("sqldb: %w", err)
 	}
 	tx.failed = false
-	return result.RowsAffected, nil
+	return Result{RowsAffected: int64(result.RowsAffected)}, nil
 }
 
 // Query runs a SELECT statement in the transaction and sees its changes.
@@ -64,12 +59,15 @@ func (tx *Tx) Query(query string, args ...any) (*Rows, error) {
 }
 
 // Commit makes the changes permanent. It returns nil only after they have been
-// synced to disk. If it returns an error other than ErrTxFailed, the
-// transaction is over and its changes are discarded.
+// synced to disk. The transaction is over in any case: if Commit returns an
+// error, the changes are discarded.
 func (tx *Tx) Commit() error {
 	tx.db.mu.Lock()
 	defer tx.db.mu.Unlock()
 	if err := tx.check(); err != nil {
+		if err == ErrTxFailed {
+			_ = tx.rollback()
+		}
 		return err
 	}
 	if _, err := tx.db.vm.Run(&compiler.CommitStatement{}); err != nil {

@@ -20,6 +20,9 @@ const (
 // ErrKeyNotFound tells a missing row from a failure to read.
 var ErrKeyNotFound = errors.New("key not found")
 
+// ErrDuplicateKey is returned when a row with the same key exists.
+var ErrDuplicateKey = errors.New("duplicate key")
+
 // Schema defines a table's structure.
 type Schema struct {
 	TableName  string
@@ -221,7 +224,7 @@ func (t *Table) ReplaceRow(key uint32, row *Row) error {
 	}
 	if newKey != key {
 		if _, err := t.FindRowByKey(newKey); err == nil {
-			return fmt.Errorf("duplicate key: %d", newKey)
+			return fmt.Errorf("%w: %d", ErrDuplicateKey, int32(newKey))
 		} else if !errors.Is(err, ErrKeyNotFound) {
 			return err
 		}
@@ -284,7 +287,7 @@ func (t *Table) insertRow(key uint32, row *Row) error {
 		cellKey := ReadUint32(leafPage, offset)
 		if cellKey == key {
 			serializePool.Put(bufPtr)
-			return fmt.Errorf("duplicate key: %d", key)
+			return fmt.Errorf("%w: %d", ErrDuplicateKey, int32(key))
 		}
 		if cellKey > key {
 			break

@@ -3,7 +3,7 @@
 //	db, err := sqldb.Open("library.db")
 //	if err != nil { ... }
 //	defer db.Close()
-//	err = db.Exec("INSERT INTO loans VALUES (?, ?, ?)", id, book, who)
+//	_, err = db.Exec("INSERT INTO loans VALUES (?, ?, ?)", id, book, who)
 //	rows, err := db.Query("SELECT title FROM books WHERE id = ?", id)
 //
 // The package also registers a database/sql driver named "sqldb".
@@ -54,6 +54,8 @@ var (
 	// ErrNotDatabase is returned by Open for a file that is not a database.
 	// The file is left unchanged.
 	ErrNotDatabase = storage.ErrNotDatabase
+	// ErrDuplicateKey is returned when a row with the same primary key exists.
+	ErrDuplicateKey = storage.ErrDuplicateKey
 )
 
 // DB is an open database.
@@ -68,6 +70,13 @@ type DB struct {
 	vm    *vm.VM
 	tx    *Tx // open transaction, if any
 	done  bool
+}
+
+// Result describes what Exec did.
+type Result struct {
+	// RowsAffected is the number of rows inserted, updated or deleted. An
+	// UPDATE counts every row that matches, even if its values stay the same.
+	RowsAffected int64
 }
 
 // Open opens the database file at path, creating it if it does not exist.
@@ -115,9 +124,8 @@ func (db *DB) Close() error {
 //
 // Outside a transaction the statement is applied completely and synced to
 // disk, or not at all.
-func (db *DB) Exec(query string, args ...any) error {
-	_, err := db.exec(context.Background(), query, args)
-	return err
+func (db *DB) Exec(query string, args ...any) (Result, error) {
+	return db.exec(context.Background(), query, args)
 }
 
 // Query runs a SELECT statement. The result is read completely before Query
@@ -136,23 +144,26 @@ func (db *DB) Begin() (*Tx, error) {
 	return db.begin(context.Background())
 }
 
-func (db *DB) exec(ctx context.Context, query string, args []any) (int, error) {
+func (db *DB) exec(ctx context.Context, query string, args []any) (Result, error) {
 	stmt, err := parseExec(query, args)
 	if err != nil {
-		return 0, err
+		return Result{}, err
 	}
 	tx, err := db.begin(ctx)
 	if err != nil {
-		return 0, err
+		return Result{}, err
 	}
 	// Also runs if the engine panics, so that the DB does not stay locked.
 	defer func() { _ = tx.Rollback() }()
 
-	n, err := tx.run(stmt)
+	result, err := tx.run(stmt)
 	if err != nil {
-		return 0, err
+		return Result{}, err
 	}
-	return n, tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return Result{}, err
+	}
+	return result, nil
 }
 
 func (db *DB) query(ctx context.Context, query string, args []any) (*Rows, error) {

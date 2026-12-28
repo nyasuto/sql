@@ -66,17 +66,21 @@ if err != nil {
 defer db.Close()
 
 // 値は ? で渡す。SQL の文字列には混ざらないので、' を含む値も安全に扱える
-err = db.Exec("INSERT INTO loans VALUES (?, ?, ?)", id, book, "O'Brien")
+_, err = db.Exec("INSERT INTO loans VALUES (?, ?, ?)", id, book, "O'Brien")
 
 rows, err := db.Query("SELECT title FROM books WHERE id = ?", id)
 if err != nil {
 	return err
 }
+defer rows.Close()
 for rows.Next() {
 	var title *string // NULL は nil、空文字は "" になる
 	if err := rows.Scan(&title); err != nil {
 		return err
 	}
+}
+if err := rows.Err(); err != nil {
+	return err
 }
 
 tx, err := db.Begin()
@@ -84,8 +88,12 @@ if err != nil {
 	return err
 }
 defer tx.Rollback() // Commit のあとなら何もしない
-if err := tx.Exec("UPDATE books SET borrower = ? WHERE id = ?", who, book); err != nil {
+result, err := tx.Exec("UPDATE books SET borrower = ? WHERE id = ? AND borrower IS NULL", who, book)
+if err != nil {
 	return err
+}
+if result.RowsAffected == 0 {
+	return errors.New("すでに貸出中")
 }
 return tx.Commit()
 ```
@@ -94,11 +102,12 @@ return tx.Commit()
 - **並行利用**: 複数の goroutine から同時に使える。処理は 1 つずつ進み、トランザクションの間はほかの処理が待つ。`tx` を開いている goroutine から `db.Exec` や `db.Query` を呼ぶと止まってしまうので、`tx` のほうを使う。
 - **1 ファイル 1 プロセス**: 同じファイルを 2 つの `DB` や 2 つのプロセスで同時に開くことはできない。2 つ目の `Open` は `ErrLocked` を返す（対話コマンドで開いている間も同じ）。Windows と、ロックのないネットワークファイルシステムでは検査できず、同時に開くとファイルが壊れる。
 - **別の形式のファイル**: `Open` は `ErrNotDatabase` を返し、ファイルを変更しない。
-- **トランザクション中の失敗**: `tx.Exec` が失敗したら、その `tx` は `Rollback` しかできない。
+- **トランザクション中の失敗**: `tx.Exec` が失敗したら、その `tx` は取り消すしかない。`Commit` を呼んでも、取り消して `ErrTxFailed` を返す。
+- **主キーの重複**: `Exec` は `ErrDuplicateKey` を返す（`errors.Is` で調べる）。
 - **型**: 渡せるのは整数、文字列、bool（1 と 0 で保存）、nil、`driver.Valuer`。NULL は `sql.NullString`、`*string` へのポインタ、`*any` で受け取る。
 - cgo は不要（GCC がいるのは、このリポジトリのテストだけ）。
 
-`database/sql` からも使える。変更した行数が要るときはこちらを使う。
+`database/sql` からも使える。
 
 ```go
 import (
@@ -206,6 +215,7 @@ ROLLBACK;  -- DELETE が取り消される
 - データベースは最大約16MB、1行は約4KBまで。削除した領域は再利用しないので、追加と削除を繰り返すと、残っている行が少なくても上限に達する
 - テーブルの定義は全部で約4KBまで（列が2つの表で100個ほど）
 - INTEGER は32ビット（範囲外はエラー）。負の数は `?` か `'-5'` で渡す（`-5` とは書けない）
+- `GROUP`、`INDEX`、`JOIN`、`IN` など、これから対応する構文の語は、テーブルと列の名前に使えない
 - プライマリキーに使えるのは INTEGER だけ。NULL は入れられず、省略しても番号は振らない
 - JOIN（単一テーブルのクエリのみ対応）
 - GROUP BY / HAVING
