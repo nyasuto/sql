@@ -6,24 +6,26 @@ import (
 	"errors"
 	"fmt"
 	"hash/crc32"
+	"io"
 	"io/fs"
 	"path/filepath"
 )
 
 const (
 	walMagic      = 0x57414C32 // "WAL2"
-	walMagicOld   = 0x57414C00 // first format, without the size of the database
+	walMagicOld   = 0x57414C00 // first format, without the sizes of the database
 	walCommitMark = 0x434F4D54 // "COMT"
 
-	walHeaderSize = 20
+	walHeaderSize = 24
 	walRecordSize = 4 + PageSize
 	walMaxSize    = walHeaderSize + MaxPages*walRecordSize + 4
 
 	walMagicOff    = 0
 	walPageSizeOff = 4
 	walDBPagesOff  = 8
-	walCountOff    = 12
-	walChecksumOff = 16
+	walNewPagesOff = 12
+	walCountOff    = 16
+	walChecksumOff = 20
 )
 
 // wal is the undo log of one commit. It holds what the database file contained
@@ -39,6 +41,7 @@ type wal struct {
 // databaseImage is the part of the database file that a commit changes.
 type databaseImage struct {
 	numPages uint32            // size of the database file
+	newPages uint32            // size after the commit, never smaller
 	pages    map[uint32][]byte // content of the pages to be overwritten
 }
 
@@ -105,6 +108,7 @@ func encodeWAL(image databaseImage) []byte {
 	WriteUint32(data, walMagicOff, walMagic)
 	WriteUint32(data, walPageSizeOff, PageSize)
 	WriteUint32(data, walDBPagesOff, image.numPages)
+	WriteUint32(data, walNewPagesOff, image.newPages)
 	WriteUint32(data, walCountOff, uint32(len(image.pages)))
 	for pageNum, page := range image.pages {
 		data = binary.LittleEndian.AppendUint32(data, pageNum)
@@ -147,14 +151,18 @@ func decodeWAL(data []byte) (*databaseImage, error) {
 		return nil, nil
 	}
 
-	image := &databaseImage{numPages: ReadUint32(data, walDBPagesOff), pages: make(map[uint32][]byte)}
+	image := &databaseImage{
+		numPages: ReadUint32(data, walDBPagesOff),
+		newPages: ReadUint32(data, walNewPagesOff),
+		pages:    make(map[uint32][]byte),
+	}
 	for record := data[walHeaderSize:end]; len(record) > 0; record = record[walRecordSize:] {
 		image.pages[ReadUint32(record, 0)] = record[4:walRecordSize]
 	}
 	return image, nil
 }
 
-var errOldWAL = errors.New("the WAL was left by an older version of sqldb; open the database once with that version")
+var errOldWAL = errors.New("the WAL was left by an older version of sqldb; open the database once with that version, by the name of the WAL without -wal")
 
 // rejectOldWAL looks for a WAL of the first format next to a symbolic link.
 // That format was put next to the name used to open the database, where
@@ -170,7 +178,10 @@ func rejectOldWAL(fsys fileSystem, filename string) error {
 	}
 	defer func() { _ = f.Close() }()
 	start := make([]byte, 4)
-	if _, err := f.ReadAt(start, 0); err == nil && ReadUint32(start, 0) == walMagicOld {
+	if _, err := f.ReadAt(start, 0); err != nil && !errors.Is(err, io.EOF) {
+		return fmt.Errorf("read WAL: %w", err)
+	}
+	if ReadUint32(start, 0) == walMagicOld {
 		return fmt.Errorf("%s: %w", name, errOldWAL)
 	}
 	return nil
@@ -200,11 +211,12 @@ func recoverDatabase(fsys fileSystem, db file, dbFilename string) error {
 		return fmt.Errorf("%s: %w", name, err)
 	}
 	if image != nil {
-		// A commit never shrinks the file, so this one was replaced since.
+		// The commit left the size somewhere between the old and the new one.
+		// Any other file has replaced the database since.
 		if size, err := db.Size(); err != nil {
 			return err
-		} else if size < int64(image.numPages)*PageSize {
-			return fmt.Errorf("%s belongs to another, larger database file; put that file back, or delete the WAL to use this one", name)
+		} else if size < int64(image.numPages)*PageSize || size > int64(image.newPages)*PageSize {
+			return fmt.Errorf("%s belongs to another database file, of a different size; put that file back, or delete the WAL to use this one", name)
 		}
 		if err := image.restore(db); err != nil {
 			return err
