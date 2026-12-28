@@ -1,8 +1,11 @@
 package compiler
 
 import (
+	"errors"
+	"fmt"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 )
 
 type Lexer struct {
@@ -10,6 +13,7 @@ type Lexer struct {
 	pos     int
 	readPos int
 	ch      byte
+	err     error // first lexical error, if any
 }
 
 func NewLexer(input string) *Lexer {
@@ -36,9 +40,31 @@ func (l *Lexer) peekChar() byte {
 }
 
 func (l *Lexer) skipWhitespace() {
-	for l.ch == ' ' || l.ch == '\t' || l.ch == '\n' || l.ch == '\r' {
-		l.readChar()
+	for {
+		switch {
+		case l.ch == ' ' || l.ch == '\t' || l.ch == '\n' || l.ch == '\r':
+			l.readChar()
+		case l.ch == '-' && l.peekChar() == '-': // comment until end of line
+			for l.ch != '\n' && l.pos < len(l.input) {
+				l.readChar()
+			}
+		default:
+			return
+		}
 	}
+}
+
+// illegal records the first lexical error and returns an illegal token.
+func (l *Lexer) illegal(literal string, err error) Token {
+	if l.err == nil {
+		l.err = err
+	}
+	return Token{Type: TokenIllegal, Literal: literal}
+}
+
+func (l *Lexer) illegalChar() Token {
+	r, _ := utf8.DecodeRuneInString(l.input[l.pos:])
+	return l.illegal(string(l.ch), fmt.Errorf("unexpected character %q", r))
 }
 
 func (l *Lexer) NextToken() Token {
@@ -55,6 +81,8 @@ func (l *Lexer) NextToken() Token {
 		tok = Token{Type: TokenLParen, Literal: "("}
 	case ')':
 		tok = Token{Type: TokenRParen, Literal: ")"}
+	case '?':
+		tok = Token{Type: TokenParam, Literal: "?"}
 	case ';':
 		tok = Token{Type: TokenSemicolon, Literal: ";"}
 	case '=':
@@ -64,7 +92,7 @@ func (l *Lexer) NextToken() Token {
 			l.readChar()
 			tok = Token{Type: TokenNotEq, Literal: "!="}
 		} else {
-			tok = Token{Type: TokenIllegal, Literal: string(l.ch)}
+			tok = l.illegalChar()
 		}
 	case '<':
 		if l.peekChar() == '=' {
@@ -81,13 +109,15 @@ func (l *Lexer) NextToken() Token {
 			tok = Token{Type: TokenGT, Literal: ">"}
 		}
 	case '\'':
-		tok.Type = TokenString
-		tok.Literal = l.readString()
-		return tok
-	case 0:
-		tok = Token{Type: TokenEOF, Literal: ""}
-		return tok
+		s, ok := l.readString()
+		if !ok {
+			return l.illegal(s, errors.New("unterminated string literal"))
+		}
+		return Token{Type: TokenString, Literal: s}
 	default:
+		if l.pos >= len(l.input) {
+			return Token{Type: TokenEOF, Literal: ""}
+		}
 		if isDigit(l.ch) {
 			tok.Type = TokenInteger
 			tok.Literal = l.readNumber()
@@ -99,24 +129,33 @@ func (l *Lexer) NextToken() Token {
 			tok.Literal = literal
 			return tok
 		}
-		tok = Token{Type: TokenIllegal, Literal: string(l.ch)}
+		tok = l.illegalChar()
 	}
 
 	l.readChar()
 	return tok
 }
 
-func (l *Lexer) readString() string {
+// readString reads a quoted string, treating a doubled quote as one quote.
+// It returns false if the closing quote is missing.
+func (l *Lexer) readString() (string, bool) {
 	l.readChar() // skip opening quote
 	start := l.pos
-	for l.ch != '\'' && l.ch != 0 {
-		l.readChar()
-	}
-	s := l.input[start:l.pos]
-	if l.ch == '\'' {
+	for l.pos < len(l.input) {
+		if l.ch != '\'' {
+			l.readChar()
+			continue
+		}
+		if l.peekChar() == '\'' {
+			l.readChar() // skip both quotes
+			l.readChar()
+			continue
+		}
+		s := l.input[start:l.pos]
 		l.readChar() // skip closing quote
+		return strings.ReplaceAll(s, "''", "'"), true
 	}
-	return s
+	return l.input[start:], false
 }
 
 func (l *Lexer) readNumber() string {

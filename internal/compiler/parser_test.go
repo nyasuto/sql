@@ -1,6 +1,10 @@
 package compiler
 
-import "testing"
+import (
+	"reflect"
+	"strings"
+	"testing"
+)
 
 func TestParseSelect(t *testing.T) {
 	tests := []struct {
@@ -428,5 +432,75 @@ func TestParseError(t *testing.T) {
 		if err == nil {
 			t.Errorf("Parse(%q) expected error, got nil", input)
 		}
+	}
+}
+
+func TestParseRejectsMalformedStatement(t *testing.T) {
+	tests := []struct {
+		input   string
+		wantErr string
+	}{
+		{"SELECT COUNT(*) FROM t WHERE s = 'abc", "unterminated string literal"},
+		{"INSERT INTO t VALUES (1, 'it's')", "unterminated string literal"},
+		{"SELECT * FROM t WHERE s = 'it''", "unterminated string literal"},
+		{"DELETE FROM t WHER id = 1", "after end of statement"},
+		{"DELETE FROM t; DROP TABLE t", "after end of statement"},
+		{"DELETE FROM t WHERE id = 1 # x", "unexpected character '#'"},
+		{"DELETE FROM t\x00 WHERE id = 1", "unexpected character"},
+	}
+
+	for _, tt := range tests {
+		_, err := NewParser(tt.input).Parse()
+		if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+			t.Errorf("Parse(%q) error = %v, want %q", tt.input, err, tt.wantErr)
+		}
+	}
+}
+
+func TestParsePlaceholders(t *testing.T) {
+	evil := "x'); DROP TABLE t; --"
+	stmt, err := NewParser("INSERT INTO t VALUES (?, '?', ?, ?)",
+		&IntegerLiteral{Value: "-5"}, &StringLiteral{Value: evil}, &NullLiteral{}).Parse()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []Expression{
+		&IntegerLiteral{Value: "-5"}, &StringLiteral{Value: "?"}, &StringLiteral{Value: evil}, &NullLiteral{},
+	}
+	if got := stmt.(*InsertStatement).Values; !reflect.DeepEqual(got, want) {
+		t.Errorf("values = %#v, want %#v", got, want)
+	}
+
+	stmt, err = NewParser("SELECT * FROM t WHERE id > ? AND s LIKE ? LIMIT ? OFFSET ?",
+		&IntegerLiteral{Value: "1"}, &StringLiteral{Value: "a%"}, &IntegerLiteral{Value: "2"}, &IntegerLiteral{Value: "3"}).Parse()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sel := stmt.(*SelectStatement); *sel.Limit != 2 || *sel.Offset != 3 {
+		t.Errorf("limit, offset = %d, %d, want 2, 3", *sel.Limit, *sel.Offset)
+	}
+}
+
+func TestParsePlaceholderErrors(t *testing.T) {
+	one := &IntegerLiteral{Value: "1"}
+	tests := []struct {
+		name  string
+		input string
+		args  []Expression
+	}{
+		{"no value", "SELECT * FROM t WHERE id = ?", nil},
+		{"too few values", "INSERT INTO t VALUES (?, ?)", []Expression{one}},
+		{"too many values", "SELECT * FROM t WHERE id = ?", []Expression{one, one}},
+		{"table name", "SELECT * FROM ?", []Expression{&StringLiteral{Value: "t"}}},
+		{"string limit", "SELECT * FROM t LIMIT ?", []Expression{&StringLiteral{Value: "1"}}},
+		{"negative limit", "SELECT * FROM t LIMIT ?", []Expression{&IntegerLiteral{Value: "-1"}}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if _, err := NewParser(tt.input, tt.args...).Parse(); err == nil {
+				t.Errorf("Parse(%q) expected error, got nil", tt.input)
+			}
+		})
 	}
 }

@@ -153,3 +153,33 @@ func TestLexerCaseInsensitive(t *testing.T) {
 		t.Errorf("expected FROM token for lowercase 'from', got %d", tokens[2].Type)
 	}
 }
+
+func TestLexerStringEscape(t *testing.T) {
+	tests := []struct {
+		input string
+		want  string
+	}{
+		{`'it''s'`, "it's"},
+		{`''`, ""},
+		{`''''`, "'"},
+		{`'a'''`, "a'"},
+		{`'''a'`, "'a"},
+		{`'a''''b'`, "a''b"},
+		{`'吾輩は''猫'''`, "吾輩は'猫'"},
+		{"'a\x00b'", "a\x00b"},
+	}
+
+	for _, tt := range tests {
+		tokens := Tokenize(tt.input)
+		if len(tokens) != 2 || tokens[0].Type != TokenString || tokens[0].Literal != tt.want {
+			t.Errorf("Tokenize(%q) = %v, want string %q", tt.input, tokens, tt.want)
+		}
+	}
+}
+
+func TestLexerComment(t *testing.T) {
+	tokens := Tokenize("-- first\nSELECT '--x' -- last")
+	if len(tokens) != 3 || tokens[0].Type != TokenSelect || tokens[1].Literal != "--x" || tokens[2].Type != TokenEOF {
+		t.Errorf("unexpected tokens: %v", tokens)
+	}
+}
