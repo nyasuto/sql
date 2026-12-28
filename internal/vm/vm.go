@@ -1,6 +1,7 @@
 package vm
 
 import (
+	"errors"
 	"fmt"
 	"sort"
 	"strconv"
@@ -12,9 +13,11 @@ import (
 
 // Result represents the output of a SQL statement execution.
 type Result struct {
-	Columns []string
-	Rows    [][]string
-	Message string
+	Columns      []string
+	Rows         [][]string // values formatted as text, NULL as ""
+	Values       [][]any    // the same rows as nil (NULL), int64, float64 or string
+	Message      string
+	RowsAffected int // rows changed by INSERT, UPDATE or DELETE
 }
 
 // VM executes SQL statements against the storage engine.
@@ -31,6 +34,7 @@ type VM struct {
 
 // txTableSnap holds a snapshot of a table's metadata for rollback.
 type txTableSnap struct {
+	table     *storage.Table
 	rootPage  uint32
 	nextRowID uint32
 }
@@ -69,12 +73,18 @@ func (vm *VM) loadCatalog() error {
 
 	for _, e := range entries {
 		name := strings.ToLower(e.Schema.TableName)
-		vm.tables[name] = &storage.Table{
+		table := &storage.Table{
 			Schema:    e.Schema,
 			Pager:     vm.pager,
 			RootPage:  e.RootPage,
 			NextRowID: e.NextRowID,
 		}
+		if e.Schema.PrimaryKey < 0 {
+			if err := table.RestoreNextRowID(); err != nil {
+				return fmt.Errorf("table %q: %w", e.Schema.TableName, err)
+			}
+		}
+		vm.tables[name] = table
 	}
 
 	return nil
@@ -99,8 +109,24 @@ func (vm *VM) saveCatalog() error {
 	return storage.SerializeCatalog(page, entries, vm.nextPage)
 }
 
-// Execute runs a SQL statement and returns the result.
+// Execute runs a SQL statement and returns the result, with Rows filled in.
 func (vm *VM) Execute(stmt compiler.Statement) (*Result, error) {
+	result, err := vm.Run(stmt)
+	if err != nil {
+		return nil, err
+	}
+	for _, values := range result.Values {
+		row := make([]string, len(values))
+		for i, v := range values {
+			row[i] = formatResult(v)
+		}
+		result.Rows = append(result.Rows, row)
+	}
+	return result, nil
+}
+
+// Run is like Execute but leaves Rows empty, for callers that only need Values.
+func (vm *VM) Run(stmt compiler.Statement) (*Result, error) {
 	switch s := stmt.(type) {
 	case *compiler.CreateTableStatement:
 		return vm.execCreateTable(s)
@@ -147,8 +173,10 @@ func (vm *VM) execCreateTable(stmt *compiler.CreateTableStatement) (*Result, err
 		}
 	}
 
-	rootPage := vm.nextPage
-	vm.nextPage++
+	// Splits allocate pages straight from the pager, so vm.nextPage alone may
+	// point at a page that already holds another table's rows.
+	rootPage := max(vm.nextPage, vm.pager.NumPages())
+	vm.nextPage = rootPage + 1
 
 	table, err := storage.InitTable(schema, vm.pager, rootPage)
 	if err != nil {
@@ -229,7 +257,7 @@ func (vm *VM) execInsert(stmt *compiler.InsertStatement) (*Result, error) {
 		return nil, fmt.Errorf("insert: %w", err)
 	}
 
-	return &Result{Message: "1 row inserted."}, nil
+	return &Result{Message: "1 row inserted.", RowsAffected: 1}, nil
 }
 
 func (vm *VM) execSelect(stmt *compiler.SelectStatement) (*Result, error) {
@@ -261,15 +289,7 @@ func (vm *VM) execSelect(stmt *compiler.SelectStatement) (*Result, error) {
 		}
 		rows := []*storage.Row{row}
 		rows = applyLimitOffset(rows, stmt.Limit, stmt.Offset)
-		result := &Result{Columns: outputCols}
-		for _, r := range rows {
-			outRow := make([]string, len(colIndices))
-			for i, idx := range colIndices {
-				outRow[i] = formatValue(r.Values[idx])
-			}
-			result.Rows = append(result.Rows, outRow)
-		}
-		return result, nil
+		return &Result{Columns: outputCols, Values: projectRows(rows, colIndices)}, nil
 	}
 
 	// Try primary key range scan optimization
@@ -301,15 +321,7 @@ func (vm *VM) execSelect(stmt *compiler.SelectStatement) (*Result, error) {
 
 		matchedRows = applyLimitOffset(matchedRows, stmt.Limit, stmt.Offset)
 
-		result := &Result{Columns: outputCols}
-		for _, row := range matchedRows {
-			outRow := make([]string, len(colIndices))
-			for i, idx := range colIndices {
-				outRow[i] = formatValue(row.Values[idx])
-			}
-			result.Rows = append(result.Rows, outRow)
-		}
-		return result, nil
+		return &Result{Columns: outputCols, Values: projectRows(matchedRows, colIndices)}, nil
 	}
 
 	// Scan all rows
@@ -343,17 +355,51 @@ func (vm *VM) execSelect(stmt *compiler.SelectStatement) (*Result, error) {
 	// Apply LIMIT / OFFSET
 	matchedRows = applyLimitOffset(matchedRows, stmt.Limit, stmt.Offset)
 
-	// Project
-	result := &Result{Columns: outputCols}
-	for _, row := range matchedRows {
-		outRow := make([]string, len(colIndices))
-		for i, idx := range colIndices {
-			outRow[i] = formatValue(row.Values[idx])
-		}
-		result.Rows = append(result.Rows, outRow)
-	}
+	return &Result{Columns: outputCols, Values: projectRows(matchedRows, colIndices)}, nil
+}
 
-	return result, nil
+// projectRows picks the given columns from each row.
+func projectRows(rows []*storage.Row, colIndices []int) [][]any {
+	if len(rows) == 0 {
+		return nil
+	}
+	values := make([][]any, len(rows))
+	for i, row := range rows {
+		out := make([]any, len(colIndices))
+		for j, idx := range colIndices {
+			out[j] = resultValue(row.Values[idx])
+		}
+		values[i] = out
+	}
+	return values
+}
+
+// resultValue converts a stored value to its form in Result.Values.
+func resultValue(v storage.Value) any {
+	switch {
+	case v.IsNull:
+		return nil
+	case v.Type == storage.ColumnTypeInt:
+		return int64(v.IntVal)
+	default:
+		return v.StrVal
+	}
+}
+
+// formatResult formats an element of Result.Values as text.
+func formatResult(v any) string {
+	switch v := v.(type) {
+	case nil:
+		return ""
+	case string:
+		return v
+	case int64:
+		return strconv.FormatInt(v, 10)
+	case float64:
+		return strconv.FormatFloat(v, 'f', -1, 64)
+	default:
+		return fmt.Sprint(v)
+	}
 }
 
 // applyLimitOffset applies OFFSET then LIMIT to a row slice.
@@ -406,7 +452,7 @@ func (vm *VM) execSelectAggregate(table *storage.Table, stmt *compiler.SelectSta
 
 	// Compute each aggregate column
 	var colNames []string
-	var values []string
+	var values []any
 
 	for _, col := range stmt.Columns {
 		fn, ok := col.(*compiler.FunctionCallExpr)
@@ -419,7 +465,7 @@ func (vm *VM) execSelectAggregate(table *storage.Table, stmt *compiler.SelectSta
 		switch funcName {
 		case "COUNT":
 			colNames = append(colNames, fmt.Sprintf("COUNT(%s)", formatFuncArgs(fn.Args)))
-			values = append(values, strconv.Itoa(len(matchedRows)))
+			values = append(values, int64(len(matchedRows)))
 
 		case "MIN":
 			if len(fn.Args) != 1 {
@@ -462,9 +508,9 @@ func (vm *VM) execSelectAggregate(table *storage.Table, stmt *compiler.SelectSta
 			colNames = append(colNames, fmt.Sprintf("SUM(%s)", schema.Columns[colIdx].Name))
 			val := computeSum(matchedRows, colIdx)
 			if len(matchedRows) == 0 {
-				values = append(values, "")
+				values = append(values, nil)
 			} else {
-				values = append(values, strconv.FormatInt(val, 10))
+				values = append(values, val)
 			}
 
 		case "AVG":
@@ -477,16 +523,10 @@ func (vm *VM) execSelectAggregate(table *storage.Table, stmt *compiler.SelectSta
 			}
 			colNames = append(colNames, fmt.Sprintf("AVG(%s)", schema.Columns[colIdx].Name))
 			if len(matchedRows) == 0 {
-				values = append(values, "")
+				values = append(values, nil)
 			} else {
 				sum := computeSum(matchedRows, colIdx)
-				avg := float64(sum) / float64(len(matchedRows))
-				// SQLite returns integer if result is exact, float otherwise
-				if sum%int64(len(matchedRows)) == 0 {
-					values = append(values, strconv.FormatInt(int64(avg), 10))
-				} else {
-					values = append(values, strconv.FormatFloat(avg, 'f', -1, 64))
-				}
+				values = append(values, float64(sum)/float64(len(matchedRows)))
 			}
 
 		default:
@@ -496,7 +536,7 @@ func (vm *VM) execSelectAggregate(table *storage.Table, stmt *compiler.SelectSta
 
 	return &Result{
 		Columns: colNames,
-		Rows:    [][]string{values},
+		Values:  [][]any{values},
 	}, nil
 }
 
@@ -524,22 +564,22 @@ func resolveAggColumn(schema *storage.Schema, expr compiler.Expression) (int, er
 	return idx, nil
 }
 
-func computeMinMax(rows []*storage.Row, colIdx int, isMax bool) (string, error) {
+func computeMinMax(rows []*storage.Row, colIdx int, isMax bool) (any, error) {
 	if len(rows) == 0 {
-		return "", nil
+		return nil, nil
 	}
 
 	best := rows[0].Values[colIdx]
 	for _, row := range rows[1:] {
 		cmp, err := compareValues(row.Values[colIdx], best)
 		if err != nil {
-			return "", err
+			return nil, err
 		}
 		if (isMax && cmp > 0) || (!isMax && cmp < 0) {
 			best = row.Values[colIdx]
 		}
 	}
-	return formatValue(best), nil
+	return resultValue(best), nil
 }
 
 func computeSum(rows []*storage.Row, colIdx int) int64 {
@@ -793,21 +833,40 @@ func findColumn(schema *storage.Schema, name string) int {
 	return -1
 }
 
+// evalLiteral evaluates a literal to be stored in a column of type colType.
+// A value of the other type is converted if that loses nothing, as in SQLite.
 func evalLiteral(expr compiler.Expression, colType string) (storage.Value, error) {
+	var text string
 	switch e := expr.(type) {
 	case *compiler.IntegerLiteral:
-		n, err := strconv.ParseInt(e.Value, 10, 32)
-		if err != nil {
-			return storage.Value{}, fmt.Errorf("invalid integer: %s", e.Value)
-		}
-		return storage.Value{Type: storage.ColumnTypeInt, IntVal: int32(n)}, nil
+		text = e.Value
 	case *compiler.StringLiteral:
-		return storage.Value{Type: storage.ColumnTypeText, StrVal: e.Value}, nil
+		text = e.Value
 	case *compiler.NullLiteral:
 		return storage.Value{Type: colType, IsNull: true}, nil
 	default:
 		return storage.Value{}, fmt.Errorf("unsupported value expression: %T", expr)
 	}
+
+	if colType == storage.ColumnTypeText {
+		return storage.Value{Type: colType, StrVal: text}, nil
+	}
+	n, err := parseInteger(text)
+	if err != nil {
+		return storage.Value{}, err
+	}
+	return storage.Value{Type: colType, IntVal: n}, nil
+}
+
+func parseInteger(s string) (int32, error) {
+	n, err := strconv.ParseInt(s, 10, 32)
+	if errors.Is(err, strconv.ErrRange) {
+		return 0, fmt.Errorf("integer out of range (32-bit): %s", s)
+	}
+	if err != nil {
+		return 0, fmt.Errorf("invalid integer: %q", s)
+	}
+	return int32(n), nil
 }
 
 func evalWhere(schema *storage.Schema, row *storage.Row, expr compiler.Expression) (bool, error) {
@@ -929,11 +988,11 @@ func resolveValue(schema *storage.Schema, row *storage.Row, expr compiler.Expres
 		}
 		return row.Values[idx], nil
 	case *compiler.IntegerLiteral:
-		n, err := strconv.ParseInt(e.Value, 10, 32)
+		n, err := parseInteger(e.Value)
 		if err != nil {
-			return storage.Value{}, fmt.Errorf("invalid integer: %s", e.Value)
+			return storage.Value{}, err
 		}
-		return storage.Value{Type: storage.ColumnTypeInt, IntVal: int32(n)}, nil
+		return storage.Value{Type: storage.ColumnTypeInt, IntVal: n}, nil
 	case *compiler.StringLiteral:
 		return storage.Value{Type: storage.ColumnTypeText, StrVal: e.Value}, nil
 	case *compiler.NullLiteral:
@@ -1058,9 +1117,7 @@ func (vm *VM) execDelete(stmt *compiler.DeleteStatement) (*Result, error) {
 					continue
 				}
 			}
-			// Extract the key from the row
-			key := uint32(row.Values[schema.PrimaryKey].IntVal)
-			keysToDelete = append(keysToDelete, key)
+			keysToDelete = append(keysToDelete, row.Key)
 		}
 	}
 
@@ -1072,7 +1129,7 @@ func (vm *VM) execDelete(stmt *compiler.DeleteStatement) (*Result, error) {
 		}
 	}
 
-	return &Result{Message: fmt.Sprintf("%d row(s) deleted.", deleted)}, nil
+	return &Result{Message: fmt.Sprintf("%d row(s) deleted.", deleted), RowsAffected: deleted}, nil
 }
 
 func (vm *VM) execUpdate(stmt *compiler.UpdateStatement) (*Result, error) {
@@ -1120,14 +1177,13 @@ func (vm *VM) execUpdate(stmt *compiler.UpdateStatement) (*Result, error) {
 				continue
 			}
 		}
-		oldKey := uint32(row.Values[schema.PrimaryKey].IntVal)
 		// Clone the row
 		cloned := &storage.Row{Values: make([]storage.Value, len(row.Values))}
 		copy(cloned.Values, row.Values)
-		targets = append(targets, updateTarget{oldKey: oldKey, row: cloned})
+		targets = append(targets, updateTarget{oldKey: row.Key, row: cloned})
 	}
 
-	// Apply updates: delete old row, apply SET values, re-insert
+	// Apply updates
 	updated := 0
 	for _, t := range targets {
 		// Apply SET values to the cloned row
@@ -1139,19 +1195,13 @@ func (vm *VM) execUpdate(stmt *compiler.UpdateStatement) (*Result, error) {
 			t.row.Values[s.colIdx] = val
 		}
 
-		// Delete old row
-		if err := table.DeleteRowByKey(t.oldKey); err != nil {
-			return nil, fmt.Errorf("update delete: %w", err)
-		}
-
-		// Re-insert with updated values
-		if err := table.InsertRow(t.row); err != nil {
-			return nil, fmt.Errorf("update insert: %w", err)
+		if err := table.ReplaceRow(t.oldKey, t.row); err != nil {
+			return nil, fmt.Errorf("update: %w", err)
 		}
 		updated++
 	}
 
-	return &Result{Message: fmt.Sprintf("%d row(s) updated.", updated)}, nil
+	return &Result{Message: fmt.Sprintf("%d row(s) updated.", updated), RowsAffected: updated}, nil
 }
 
 func (vm *VM) execBegin() (*Result, error) {
@@ -1168,6 +1218,7 @@ func (vm *VM) execBegin() (*Result, error) {
 	vm.txTableState = make(map[string]*txTableSnap)
 	for name, t := range vm.tables {
 		vm.txTableState[name] = &txTableSnap{
+			table:     t,
 			rootPage:  t.RootPage,
 			nextRowID: t.NextRowID,
 		}
@@ -1205,7 +1256,7 @@ func (vm *VM) execRollback() (*Result, error) {
 	// Restore table metadata
 	restoredTables := make(map[string]*storage.Table)
 	for name, snap := range vm.txTableState {
-		t := vm.tables[name]
+		t := snap.table // vm.tables may no longer hold it after DROP TABLE
 		t.RootPage = snap.rootPage
 		t.NextRowID = snap.nextRowID
 		restoredTables[name] = t

@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
+	"runtime"
 )
 
 const (
@@ -73,9 +75,52 @@ func (w *WAL) SavePage(pageNum uint32, pageData []byte) error {
 	return nil
 }
 
+// saveAll writes the before-images and makes the WAL durable.
+func (w *WAL) saveAll(pages map[uint32][]byte) error {
+	for pageNum, data := range pages {
+		if err := w.SavePage(pageNum, data); err != nil {
+			return err
+		}
+	}
+	if err := w.Sync(); err != nil {
+		return fmt.Errorf("sync WAL: %w", err)
+	}
+	return syncDir(filepath.Dir(w.filename))
+}
+
+// Commit marks the transaction as completed. The database file must already be
+// synced: recovery discards the before-images once the marker is present.
+func (w *WAL) Commit() error {
+	marker := make([]byte, 4)
+	binary.LittleEndian.PutUint32(marker, walCommitMark)
+	if _, err := w.file.Write(marker); err != nil {
+		return fmt.Errorf("write commit marker: %w", err)
+	}
+	if err := w.Sync(); err != nil {
+		return fmt.Errorf("sync commit marker: %w", err)
+	}
+	return nil
+}
+
 // Sync flushes the WAL to disk.
 func (w *WAL) Sync() error {
 	return w.file.Sync()
+}
+
+// syncDir makes newly created files in dir survive a power failure.
+func syncDir(dir string) error {
+	if runtime.GOOS == "windows" {
+		return nil // directories cannot be synced there
+	}
+	d, err := os.Open(dir)
+	if err != nil {
+		return fmt.Errorf("open directory: %w", err)
+	}
+	defer func() { _ = d.Close() }()
+	if err := d.Sync(); err != nil {
+		return fmt.Errorf("sync directory: %w", err)
+	}
+	return nil
 }
 
 // Remove closes and deletes the WAL file.
@@ -86,7 +131,11 @@ func (w *WAL) Remove() error {
 
 // RecoverWAL checks for a WAL file and restores before-images if an
 // incomplete transaction is detected (WAL exists without commit marker).
-// Returns true if recovery was performed.
+// Returns nil if there is nothing to restore.
+//
+// The database file is only touched after the WAL is complete and synced, so a
+// WAL that ends in the middle of the header or a record means the database file
+// is intact and the WAL can be discarded.
 func RecoverWAL(dbFilename string) (map[uint32][]byte, error) {
 	walFile := WALFilename(dbFilename)
 	f, err := os.Open(walFile)
@@ -101,6 +150,9 @@ func RecoverWAL(dbFilename string) (map[uint32][]byte, error) {
 	// Read header
 	header := make([]byte, walHeaderSize)
 	if _, err := io.ReadFull(f, header); err != nil {
+		if isShortRead(err) {
+			return nil, discardWAL(f)
+		}
 		return nil, fmt.Errorf("read WAL header: %w", err)
 	}
 
@@ -116,8 +168,14 @@ func RecoverWAL(dbFilename string) (map[uint32][]byte, error) {
 
 	for {
 		_, err := io.ReadFull(f, record[:4])
-		if err == io.EOF || err == io.ErrUnexpectedEOF {
+		if err == io.EOF {
 			break
+		}
+		if err == io.ErrUnexpectedEOF {
+			if len(records) > 0 {
+				break // possibly a torn commit marker: restoring is always safe
+			}
+			return nil, discardWAL(f)
 		}
 		if err != nil {
 			return nil, fmt.Errorf("read WAL record header: %w", err)
@@ -131,6 +189,9 @@ func RecoverWAL(dbFilename string) (map[uint32][]byte, error) {
 
 		// It's a page number, read the page data
 		if _, err := io.ReadFull(f, record[4:]); err != nil {
+			if isShortRead(err) {
+				return nil, discardWAL(f)
+			}
 			return nil, fmt.Errorf("read WAL page data: %w", err)
 		}
 
@@ -140,14 +201,23 @@ func RecoverWAL(dbFilename string) (map[uint32][]byte, error) {
 		records[pageNum] = pageData
 	}
 
-	_ = f.Close()
-
 	if committed {
 		// Transaction was committed successfully, WAL is stale — just remove it
-		_ = os.Remove(walFile)
-		return nil, nil
+		return nil, discardWAL(f)
 	}
 
 	// Uncommitted transaction — return before-images for recovery
 	return records, nil
+}
+
+func isShortRead(err error) bool {
+	return err == io.EOF || err == io.ErrUnexpectedEOF
+}
+
+func discardWAL(f *os.File) error {
+	_ = f.Close()
+	if err := os.Remove(f.Name()); err != nil {
+		return fmt.Errorf("remove stale WAL: %w", err)
+	}
+	return nil
 }

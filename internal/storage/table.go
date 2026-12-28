@@ -2,6 +2,7 @@ package storage
 
 import (
 	"fmt"
+	"slices"
 	"sync"
 )
 
@@ -31,6 +32,7 @@ type ColumnSchema struct {
 // Row represents a single row of data.
 type Row struct {
 	Values []Value
+	Key    uint32 // B-Tree key, set when the row is read from a table
 }
 
 // Value represents a column value.
@@ -40,6 +42,12 @@ type Value struct {
 	StrVal string
 	IsNull bool
 }
+
+// leafCellHeaderSize is the size of the key and row size stored before a row.
+const leafCellHeaderSize = 4 + 2
+
+// MaxRowSize is the largest serialized row that fits in one page.
+const MaxRowSize = PageSize - LeafHeaderSize - leafCellHeaderSize
 
 // serializePool reuses buffers for row serialization in InsertRow.
 var serializePool = sync.Pool{
@@ -174,8 +182,44 @@ func (t *Table) getKey(row *Row) uint32 {
 	return key
 }
 
+// RestoreNextRowID sets NextRowID to follow the largest key in the table.
+// The catalog does not record the value on every insert.
+func (t *Table) RestoreNextRowID() error {
+	rows, err := t.ScanRows()
+	if err != nil {
+		return err
+	}
+	t.NextRowID = 1
+	if len(rows) > 0 {
+		t.NextRowID = rows[len(rows)-1].Key + 1
+	}
+	return nil
+}
+
 // InsertRow adds a row to the table's B-Tree.
 func (t *Table) InsertRow(row *Row) error {
+	return t.insertRow(t.getKey(row), row)
+}
+
+// ReplaceRow replaces the row stored under key. In a table without a primary
+// key the row keeps its key, and so its position.
+func (t *Table) ReplaceRow(key uint32, row *Row) error {
+	newKey := key
+	if t.Schema.PrimaryKey >= 0 {
+		newKey = t.getKey(row)
+	}
+	if newKey != key {
+		if _, err := t.FindRowByKey(newKey); err == nil {
+			return fmt.Errorf("duplicate key: %d", newKey)
+		}
+	}
+	if err := t.DeleteRowByKey(key); err != nil {
+		return err
+	}
+	return t.insertRow(newKey, row)
+}
+
+func (t *Table) insertRow(key uint32, row *Row) error {
 	bufPtr := serializePool.Get().(*[]byte)
 	buf := *bufPtr
 	rowSize, err := SerializeRow(t.Schema, row, buf)
@@ -183,9 +227,11 @@ func (t *Table) InsertRow(row *Row) error {
 		serializePool.Put(bufPtr)
 		return err
 	}
+	if rowSize > MaxRowSize {
+		serializePool.Put(bufPtr)
+		return fmt.Errorf("row too large: %d bytes, maximum is %d", rowSize, MaxRowSize)
+	}
 	rowData := buf[:rowSize]
-
-	key := t.getKey(row)
 
 	// Find the leaf node where this key belongs
 	leafPageNum := t.findLeaf(key)
@@ -244,6 +290,38 @@ func (t *Table) findLeaf(key uint32) uint32 {
 	}
 }
 
+// chooseSplit returns how many of the cells go to the left page so that both
+// pages fit, staying as close to an even split as possible. sizes are the cell
+// sizes in key order. It returns false if no split into two pages fits.
+func chooseSplit(sizes []int) (int, bool) {
+	const capacity = PageSize - LeafHeaderSize
+	total := 0
+	for _, size := range sizes {
+		total += size
+	}
+
+	best, found := 0, false
+	middle := len(sizes) / 2
+	left := 0
+	for i := 1; i < len(sizes); i++ {
+		left += sizes[i-1]
+		if left > capacity || total-left > capacity {
+			continue
+		}
+		if !found || abs(i-middle) < abs(best-middle) {
+			best, found = i, true
+		}
+	}
+	return best, found
+}
+
+func abs(n int) int {
+	if n < 0 {
+		return -n
+	}
+	return n
+}
+
 // splitAndInsert splits a full leaf and inserts the key+rowData.
 // Uses a temp buffer and direct byte copies to avoid per-cell allocations.
 func (t *Table) splitAndInsert(oldPageNum uint32, key uint32, rowData []byte) error {
@@ -262,7 +340,6 @@ func (t *Table) splitAndInsert(oldPageNum uint32, key uint32, rowData []byte) er
 
 	oldNumCells := GetNumCells(oldPage)
 	totalCells := oldNumCells + 1
-	splitPoint := totalCells / 2
 
 	// Save pointers before re-initializing the old page
 	oldParent := GetParentPage(oldPage)
@@ -281,6 +358,20 @@ func (t *Table) splitAndInsert(oldPageNum uint32, key uint32, rowData []byte) er
 	for insertIdx < oldNumCells && ReadUint32(tmpBuf, offsets[insertIdx]) < key {
 		insertIdx++
 	}
+
+	sizes := make([]int, 0, totalCells)
+	for i := uint32(0); i < oldNumCells; i++ {
+		sizes = append(sizes, offsets[i+1]-offsets[i])
+	}
+	split, ok := chooseSplit(slices.Insert(sizes, int(insertIdx), leafCellHeaderSize+len(rowData)))
+	if !ok {
+		// The new row is so large that it needs a page of its own between its
+		// neighbours. Split the existing cells around it, then insert again.
+		split = int(insertIdx)
+		totalCells = oldNumCells
+		insertIdx = totalCells // not placed in this pass
+	}
+	splitPoint := uint32(split)
 
 	// Re-initialize old page as leaf
 	InitLeafNode(oldPage)
@@ -325,10 +416,20 @@ func (t *Table) splitAndInsert(oldPageNum uint32, key uint32, rowData []byte) er
 
 	// Update the parent
 	if oldPageNum == t.RootPage {
-		return t.createNewRoot(oldPageNum, newPageNum, separatorKey)
+		err = t.createNewRoot(oldPageNum, newPageNum, separatorKey)
+	} else {
+		err = t.insertIntoParent(oldPageNum, newPageNum, separatorKey)
+	}
+	if err != nil || ok {
+		return err
 	}
 
-	return t.insertIntoParent(oldPageNum, newPageNum, separatorKey)
+	// The key is larger than the separator, so it belongs at the start of the
+	// new page. It either fits there or can be split off in front.
+	if InsertLeafCell(newPage, key, rowData) {
+		return nil
+	}
+	return t.splitAndInsert(newPageNum, key, rowData)
 }
 
 // createNewRoot creates a new root internal node when the original root splits.
@@ -547,6 +648,7 @@ func (t *Table) ScanRows() ([]*Row, error) {
 			if err != nil {
 				return nil, fmt.Errorf("deserialize row on page %d cell %d: %w", pageNum, i, err)
 			}
+			row.Key = ReadUint32(page, offsets[i])
 			rows = append(rows, row)
 		}
 
@@ -585,6 +687,7 @@ func (t *Table) ScanRowsInRange(minKey, maxKey uint32) ([]*Row, error) {
 				if err != nil {
 					return nil, fmt.Errorf("deserialize row on page %d cell %d: %w", pageNum, i, err)
 				}
+				row.Key = ReadUint32(page, offsets[i])
 				rows = append(rows, row)
 			}
 		}

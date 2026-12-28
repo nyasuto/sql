@@ -2,6 +2,8 @@ package vm
 
 import (
 	"fmt"
+	"path/filepath"
+	"reflect"
 	"testing"
 
 	"github.com/nyasuto/sql/internal/compiler"
@@ -1185,5 +1187,114 @@ func TestLikeWithNull(t *testing.T) {
 	result := execSQL(t, v, "SELECT id FROM t WHERE name LIKE '%'")
 	if len(result.Rows) != 1 || result.Rows[0][0] != "1" {
 		t.Errorf("NULL LIKE should be false, got %v", result.Rows)
+	}
+}
+
+func TestCreateTableAfterPageSplits(t *testing.T) {
+	v := newTestVM()
+	execSQL(t, v, "CREATE TABLE a (id INTEGER PRIMARY KEY, s TEXT)")
+	for i := 0; i < 1000; i++ {
+		execSQL(t, v, fmt.Sprintf("INSERT INTO a VALUES (%d, 'some text')", i))
+	}
+	execSQL(t, v, "CREATE TABLE b (id INTEGER PRIMARY KEY)")
+	execSQL(t, v, "INSERT INTO b VALUES (1)")
+
+	if got := len(execSQL(t, v, "SELECT * FROM a").Rows); got != 1000 {
+		t.Errorf("table a has %d rows, want 1000", got)
+	}
+	if got := len(execSQL(t, v, "SELECT * FROM b").Rows); got != 1 {
+		t.Errorf("table b has %d rows, want 1", got)
+	}
+}
+
+func TestTableWithoutPrimaryKey(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "test.db")
+	open := func() (*VM, *storage.Pager) {
+		pager, err := storage.OpenPager(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		v, err := New(pager)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v, pager
+	}
+
+	v, pager := open()
+	execSQL(t, v, "CREATE TABLE t (n INTEGER, s TEXT)")
+	for _, s := range []string{"a", "b", "c"} {
+		execSQL(t, v, "INSERT INTO t VALUES (1, '"+s+"')")
+	}
+	execSQL(t, v, "UPDATE t SET n = 2 WHERE s = 'a'")
+	execSQL(t, v, "DELETE FROM t WHERE s = 'b'")
+	if err := pager.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	v, pager = open()
+	defer func() { _ = pager.Close() }()
+	execSQL(t, v, "INSERT INTO t VALUES (3, 'd')")
+	got := fmt.Sprint(execSQL(t, v, "SELECT * FROM t").Rows)
+	if want := "[[2 a] [1 c] [3 d]]"; got != want {
+		t.Errorf("rows = %s, want %s", got, want)
+	}
+}
+
+func TestRollbackDropTable(t *testing.T) {
+	v := newTestVM()
+	execSQL(t, v, "CREATE TABLE t (id INTEGER PRIMARY KEY, s TEXT)")
+	execSQL(t, v, "INSERT INTO t VALUES (1, 'a')")
+	execSQL(t, v, "BEGIN")
+	execSQL(t, v, "DROP TABLE t")
+	execSQL(t, v, "CREATE TABLE t (other TEXT)")
+	execSQL(t, v, "ROLLBACK")
+
+	got := fmt.Sprint(execSQL(t, v, "SELECT id, s FROM t").Rows)
+	if want := "[[1 a]]"; got != want {
+		t.Errorf("rows = %s, want %s", got, want)
+	}
+}
+
+func TestInsertConvertsToColumnType(t *testing.T) {
+	v := newTestVM()
+	execSQL(t, v, "CREATE TABLE t (n INTEGER, s TEXT)")
+	execSQL(t, v, "INSERT INTO t VALUES ('12', 34)")
+	execSQL(t, v, "UPDATE t SET n = '-5' WHERE s = '34'")
+	got := fmt.Sprint(execSQL(t, v, "SELECT * FROM t").Rows)
+	if want := "[[-5 34]]"; got != want {
+		t.Errorf("rows = %s, want %s", got, want)
+	}
+	for _, sql := range []string{
+		"INSERT INTO t VALUES ('abc', 'x')",
+		"INSERT INTO t VALUES ('', 'x')",
+		"INSERT INTO t VALUES (2147483648, 'x')",
+	} {
+		if err := execSQLErr(t, v, sql); err == nil {
+			t.Errorf("%s: expected error", sql)
+		}
+	}
+}
+
+func TestResultValuesKeepNull(t *testing.T) {
+	v := newTestVM()
+	execSQL(t, v, "CREATE TABLE t (id INTEGER PRIMARY KEY, s TEXT)")
+	execSQL(t, v, "INSERT INTO t VALUES (1, NULL)")
+	execSQL(t, v, "INSERT INTO t VALUES (2, '')")
+	execSQL(t, v, "INSERT INTO t VALUES (4, 'x')")
+	tests := []struct {
+		sql  string
+		want [][]any
+	}{
+		{"SELECT * FROM t", [][]any{{int64(1), nil}, {int64(2), ""}, {int64(4), "x"}}},
+		{"SELECT s FROM t WHERE id = 1", [][]any{{nil}}},
+		{"SELECT COUNT(*), SUM(id), MIN(id), MAX(id) FROM t", [][]any{{int64(3), int64(7), int64(1), int64(4)}}},
+		{"SELECT AVG(id) FROM t WHERE id < 3", [][]any{{1.5}}},
+		{"SELECT SUM(id), MIN(id), AVG(id) FROM t WHERE id > 9", [][]any{{nil, nil, nil}}},
+	}
+	for _, tt := range tests {
+		if got := execSQL(t, v, tt.sql).Values; !reflect.DeepEqual(got, tt.want) {
+			t.Errorf("%s = %v, want %v", tt.sql, got, tt.want)
+		}
 	}
 }
