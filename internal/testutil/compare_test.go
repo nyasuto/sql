@@ -3,9 +3,9 @@ package testutil_test
 import (
 	"database/sql"
 	"fmt"
+	"reflect"
 	"sort"
 	"strings"
-	"reflect"
 	"testing"
 
 	_ "github.com/mattn/go-sqlite3"
@@ -589,8 +589,41 @@ func TestCompareSumAvg(t *testing.T) {
 	selectAndCompare(t, v, db, "SELECT SUM(val), AVG(val) FROM exact")
 }
 
-// TestCompareAggregateNull compares the values with their types, because NULL,
-// 0 and an empty string must not be confused.
+// selectAndCompareValues compares the values with their types, so that NULL, 0
+// and an empty string are not confused.
+func selectAndCompareValues(t *testing.T, v *vm.VM, db *sql.DB, query string) {
+	t.Helper()
+	rows, err := db.Query(query)
+	if err != nil {
+		t.Fatalf("%s: %v", query, err)
+	}
+	defer func() { _ = rows.Close() }()
+	columns, err := rows.Columns()
+	if err != nil {
+		t.Fatalf("%s: %v", query, err)
+	}
+	var want [][]any
+	for rows.Next() {
+		row := make([]any, len(columns))
+		dest := make([]any, len(columns))
+		for i := range row {
+			dest[i] = &row[i]
+		}
+		if err := rows.Scan(dest...); err != nil {
+			t.Fatalf("%s: %v", query, err)
+		}
+		want = append(want, row)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("%s: %v", query, err)
+	}
+
+	got := execOurs(t, v, query).Values
+	if len(got) != len(want) || (len(want) > 0 && !reflect.DeepEqual(got, want)) {
+		t.Errorf("%s = %#v, SQLite gives %#v", query, got, want)
+	}
+}
+
 func TestCompareAggregateNull(t *testing.T) {
 	v, db := newTestEnv(t)
 	execBoth(t, v, db, "CREATE TABLE t (id INTEGER PRIMARY KEY, n INTEGER, s TEXT)")
@@ -614,21 +647,9 @@ func TestCompareAggregateNull(t *testing.T) {
 		for _, columns := range []string{
 			"COUNT(*), COUNT(), COUNT(id), COUNT(n), COUNT(s), COUNT(1), COUNT('x'), COUNT(NULL)",
 			"MIN(n), MAX(n), MIN(s), MAX(s)",
-			"SUM(n), AVG(n), SUM(id), AVG(id)",
+			"SUM(n), AVG(n), SUM(id), AVG(id)", // SUM(s) and AVG(s) differ, see backlog.md
 		} {
-			query := "SELECT " + columns + " FROM t" + where
-			ours := execOurs(t, v, query).Values[0]
-			want := make([]any, len(ours))
-			dest := make([]any, len(ours))
-			for i := range want {
-				dest[i] = &want[i]
-			}
-			if err := db.QueryRow(query).Scan(dest...); err != nil {
-				t.Fatalf("%s: %v", query, err)
-			}
-			if !reflect.DeepEqual(ours, want) {
-				t.Errorf("%s = %#v, SQLite gives %#v", query, ours, want)
-			}
+			selectAndCompareValues(t, v, db, "SELECT "+columns+" FROM t"+where)
 		}
 	}
 }

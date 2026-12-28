@@ -120,7 +120,7 @@ ASTを受け取り、Storage Engineに対して実際のデータ操作を行う
 - **DROP TABLE**: テーブルカタログから除去し、カタログをページ0に再保存
 - **INSERT**: 値をRowに変換し、テーブルのB-Treeに挿入。カラムリスト付きINSERTで省略カラムにはNULLをセット
 - **SELECT**: B-Tree走査で行を取得し、WHERE条件でフィルタ、ORDER BYソート、LIMIT/OFFSETを適用し、カラム射影して結果を返却
-  - **集約クエリ**: SELECT句に集約関数を検出した場合、専用の集約パスで実行（`evalAggregate`）。NULLは先に除き、`COUNT(*)` だけが全行を数える
+  - **集約クエリ**: SELECT句に集約関数を検出した場合、専用の集約パスで実行（`resolveAggregate` で引数を確かめてから、行を計算する）。NULLは先に除き、`COUNT(*)` だけが全行を数える
 - **UPDATE**: 削除+再挿入方式。WHERE条件で対象行を特定し、SET句の値を適用
 - **DELETE**: 対象行のキーを1つずつB-Treeから削除
 - **トランザクション**: `BEGIN` / `COMMIT` / `ROLLBACK` によるトランザクション制御。WALによるクラッシュリカバリ

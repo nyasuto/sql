@@ -376,86 +376,92 @@ func (vm *VM) execSelectAggregate(table *storage.Table, stmt *compiler.SelectSta
 		return nil, err
 	}
 
-	var colNames []string
+	result := &Result{}
 	var values []any
 	for _, col := range stmt.Columns {
 		fn, ok := col.(*compiler.FunctionCallExpr)
 		if !ok {
 			return nil, fmt.Errorf("mixed aggregate and non-aggregate columns are not supported")
 		}
-		colName, value, err := evalAggregate(table.Schema, matchedRows, fn)
+		agg, err := resolveAggregate(table.Schema, fn)
 		if err != nil {
 			return nil, err
 		}
-		colNames = append(colNames, colName)
-		values = append(values, value)
+		result.Columns = append(result.Columns, agg.name)
+		values = append(values, agg.compute(matchedRows))
 	}
-
-	return &Result{
-		Columns: colNames,
-		Values:  [][]any{values},
-	}, nil
+	result.Values = [][]any{values}
+	return result, nil
 }
 
-// evalAggregate returns the name and the value of an aggregate over rows. As in
-// SQLite, only COUNT(*) sees rows where the column is NULL, and the others are
-// NULL if no value is left.
-func evalAggregate(schema *storage.Schema, rows []*storage.Row, fn *compiler.FunctionCallExpr) (string, any, error) {
+// aggregate is an aggregate function whose argument has been checked.
+type aggregate struct {
+	name    string // of the result column
+	compute func(rows []*storage.Row) any
+}
+
+// resolveAggregate checks fn without looking at any rows, so that a mistake is
+// an error for an empty table too.
+func resolveAggregate(schema *storage.Schema, fn *compiler.FunctionCallExpr) (aggregate, error) {
 	funcName := strings.ToUpper(fn.Name)
 
-	if funcName == "COUNT" {
-		n, err := countRows(schema, rows, fn.Args)
-		return fmt.Sprintf("COUNT(%s)", formatFuncArgs(fn.Args)), n, err
-	}
-
-	var compute func(values []storage.Value) any
+	var ofValues func(values []storage.Value) any
 	switch funcName {
+	case "COUNT":
+		compute, err := resolveCount(schema, fn.Args)
+		return aggregate{fmt.Sprintf("COUNT(%s)", formatFuncArgs(fn.Args)), compute}, err
 	case "MIN":
-		compute = minValue
+		ofValues = minValue
 	case "MAX":
-		compute = maxValue
+		ofValues = maxValue
 	case "SUM":
-		compute = func(values []storage.Value) any { return sumValues(values) }
+		ofValues = func(values []storage.Value) any { return sumValues(values) }
 	case "AVG":
-		compute = func(values []storage.Value) any { return float64(sumValues(values)) / float64(len(values)) }
+		ofValues = func(values []storage.Value) any { return float64(sumValues(values)) / float64(len(values)) }
 	default:
-		return "", nil, fmt.Errorf("unknown aggregate function: %s", funcName)
+		return aggregate{}, fmt.Errorf("unknown aggregate function: %s", funcName)
 	}
 
 	if len(fn.Args) != 1 {
-		return "", nil, fmt.Errorf("%s requires exactly 1 argument", funcName)
+		return aggregate{}, fmt.Errorf("%s requires exactly 1 argument", funcName)
 	}
 	colIdx, err := resolveAggColumn(schema, fn.Args[0])
 	if err != nil {
-		return "", nil, err
+		return aggregate{}, err
 	}
-	name := fmt.Sprintf("%s(%s)", funcName, schema.Columns[colIdx].Name)
-	values := nonNullValues(rows, colIdx)
-	if len(values) == 0 {
-		return name, nil, nil
-	}
-	return name, compute(values), nil
+	return aggregate{
+		name: fmt.Sprintf("%s(%s)", funcName, schema.Columns[colIdx].Name),
+		compute: func(rows []*storage.Row) any {
+			values := nonNullValues(rows, colIdx)
+			if len(values) == 0 {
+				return nil
+			}
+			return ofValues(values)
+		},
+	}, nil
 }
 
-// countRows evaluates COUNT, which also takes *, literals and nothing at all.
-func countRows(schema *storage.Schema, rows []*storage.Row, args []compiler.Expression) (int64, error) {
+// resolveCount handles COUNT, which also takes *, literals and nothing at all.
+// Support for other expressions in resolveOperand has to be added here as well.
+func resolveCount(schema *storage.Schema, args []compiler.Expression) (func(rows []*storage.Row) any, error) {
+	countAll := func(rows []*storage.Row) any { return int64(len(rows)) }
 	if len(args) == 0 {
-		return int64(len(rows)), nil
+		return countAll, nil
 	}
 	if len(args) > 1 {
-		return 0, fmt.Errorf("COUNT takes at most 1 argument")
+		return nil, fmt.Errorf("COUNT takes at most 1 argument")
 	}
 	switch args[0].(type) {
 	case *compiler.StarExpr, *compiler.IntegerLiteral, *compiler.StringLiteral:
-		return int64(len(rows)), nil
+		return countAll, nil
 	case *compiler.NullLiteral:
-		return 0, nil
+		return func([]*storage.Row) any { return int64(0) }, nil
 	}
 	colIdx, err := resolveAggColumn(schema, args[0])
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
-	return int64(len(nonNullValues(rows, colIdx))), nil
+	return func(rows []*storage.Row) any { return int64(len(nonNullValues(rows, colIdx))) }, nil
 }
 
 func nonNullValues(rows []*storage.Row, colIdx int) []storage.Value {
@@ -500,6 +506,8 @@ func maxValue(values []storage.Value) any {
 	return resultValue(slices.MaxFunc(values, compareValues))
 }
 
+// sumValues adds up INTEGER values. TEXT counts as 0, unlike in SQLite, which
+// reads it as a number (see backlog.md).
 func sumValues(values []storage.Value) int64 {
 	var sum int64
 	for _, value := range values {

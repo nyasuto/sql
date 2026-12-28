@@ -1289,6 +1289,16 @@ func TestAggregateBadArgument(t *testing.T) {
 	}
 }
 
+func TestAggregateColumnNames(t *testing.T) {
+	v := newTestVM()
+	execSQL(t, v, "CREATE TABLE t (id INTEGER PRIMARY KEY, n INTEGER)")
+	got := execSQL(t, v, "SELECT count(*), COUNT(n), MIN(n), MAX(n), SUM(n), AVG(n) FROM t").Columns
+	want := []string{"COUNT(*)", "COUNT(n)", "MIN(n)", "MAX(n)", "SUM(n)", "AVG(n)"}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("columns = %q, want %q", got, want)
+	}
+}
+
 func TestResultValuesKeepNull(t *testing.T) {
 	v := newTestVM()
 	execSQL(t, v, "CREATE TABLE t (id INTEGER PRIMARY KEY, s TEXT)")
