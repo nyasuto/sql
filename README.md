@@ -159,8 +159,8 @@ SELECT * FROM users WHERE name IS NOT NULL;
 SELECT * FROM users WHERE name LIKE 'A%';
 SELECT * FROM users WHERE name NOT LIKE '%test%';
 
--- 集約関数
-SELECT COUNT(*) FROM users;
+-- 集約関数（NULLの行を数えるのは COUNT(*) だけ。値が1つもなければ COUNT は 0、ほかは NULL）
+SELECT COUNT(*), COUNT(name) FROM users;
 SELECT MIN(age), MAX(age), SUM(age), AVG(age) FROM users;
 
 -- ORDER BY（ASC/DESC）

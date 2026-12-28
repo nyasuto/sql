@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"reflect"
 	"testing"
 
 	_ "github.com/mattn/go-sqlite3"
@@ -586,6 +587,50 @@ func TestCompareSumAvg(t *testing.T) {
 	execBoth(t, v, db, "INSERT INTO exact (id, val) VALUES (2, 20)")
 	execBoth(t, v, db, "INSERT INTO exact (id, val) VALUES (3, 30)")
 	selectAndCompare(t, v, db, "SELECT SUM(val), AVG(val) FROM exact")
+}
+
+// TestCompareAggregateNull compares the values with their types, because NULL,
+// 0 and an empty string must not be confused.
+func TestCompareAggregateNull(t *testing.T) {
+	v, db := newTestEnv(t)
+	execBoth(t, v, db, "CREATE TABLE t (id INTEGER PRIMARY KEY, n INTEGER, s TEXT)")
+	for _, row := range []string{
+		"1, NULL, NULL", "2, 10, 'b'", "3, '-5', ''", "4, NULL, 'a'", "5, 0, NULL",
+		"10, NULL, NULL", "11, NULL, NULL",
+		"20, '-7', 'z'", "21, NULL, NULL",
+	} {
+		execBoth(t, v, db, "INSERT INTO t VALUES ("+row+")")
+	}
+
+	for _, where := range []string{
+		"",                               // NULL first, in the middle and last
+		" WHERE id >= 10 AND id < 20",    // only NULL
+		" WHERE id = 1",                  // one row, NULL
+		" WHERE id >= 20",                // NULL is larger than the only value
+		" WHERE id > 100",                // no rows
+		" WHERE n IS NOT NULL",           // no NULL in n
+		" WHERE n IS NULL AND s != 'zz'", // only NULL in n, but not in s
+	} {
+		for _, columns := range []string{
+			"COUNT(*), COUNT(), COUNT(id), COUNT(n), COUNT(s), COUNT(1), COUNT('x'), COUNT(NULL)",
+			"MIN(n), MAX(n), MIN(s), MAX(s)",
+			"SUM(n), AVG(n), SUM(id), AVG(id)",
+		} {
+			query := "SELECT " + columns + " FROM t" + where
+			ours := execOurs(t, v, query).Values[0]
+			want := make([]any, len(ours))
+			dest := make([]any, len(ours))
+			for i := range want {
+				dest[i] = &want[i]
+			}
+			if err := db.QueryRow(query).Scan(dest...); err != nil {
+				t.Fatalf("%s: %v", query, err)
+			}
+			if !reflect.DeepEqual(ours, want) {
+				t.Errorf("%s = %#v, SQLite gives %#v", query, ours, want)
+			}
+		}
+	}
 }
 
 func TestCompareTransactionCommit(t *testing.T) {
