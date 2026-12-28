@@ -11,10 +11,13 @@
 4. 結合: [#9](https://github.com/nyasuto/sql/issues/9) → [#10](https://github.com/nyasuto/sql/issues/10)
 5. ベンチマークの再計測 [#12](https://github.com/nyasuto/sql/issues/12)
 
+上の順番とは別に、保存まわりの課題として、削除した領域の再利用 [#18](https://github.com/nyasuto/sql/issues/18) と、壊れたファイルの検査 [#19](https://github.com/nyasuto/sql/issues/19) がある。#18 と #6 はどちらもファイル形式を変えるので、続けて進めるなら形式の変更を 1 回にまとめる。
+
 Issue 本文の `Task 23`〜`34` は、#1〜#12 に順に対応します。
 
 ## Issue になっていない不具合
 
 - 集計が NULL を除かない（`COUNT(列)`、`MIN`、`AVG`）
 - `TEXT PRIMARY KEY` は 2 行目から重複エラーになる
-- 対話コマンドは、`BEGIN` / `COMMIT` を使わないと終了するまでディスクに書かない
+- 対話コマンドは、`BEGIN` / `COMMIT` を使わないと終了するまでディスクに書かない。失敗した文も取り消さない（2 行目で失敗した `UPDATE` の 1 行目は変わったまま残る。容量の上限に達した `INSERT` では行が失われることがある）。`cmd/sqldb` が `internal/vm` を直接使っているためで、`sqldb` パッケージを使うようにすれば両方直る
+- ほかの利用者も書けるディレクトリにデータベースを置くと、`-wal` の名前でシンボリックリンクを作られたとき、コミットがリンク先を上書きする

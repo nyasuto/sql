@@ -1,124 +1,47 @@
 package storage
 
 import (
+	"bytes"
 	"encoding/binary"
 	"os"
 	"path/filepath"
 	"testing"
 )
 
-func TestWALCreateAndRecover(t *testing.T) {
-	dir := t.TempDir()
-	dbFile := filepath.Join(dir, "test.db")
+func TestSafetyDecodeWAL(t *testing.T) {
+	page := bytes.Repeat([]byte{'b'}, PageSize)
+	whole := encodeWAL(databaseImage{numPages: 3, newPages: 4, pages: map[uint32][]byte{1: page}})
+	edit := func(change func(data []byte) []byte) []byte { return change(bytes.Clone(whole)) }
 
-	// Create a database with one page of data
-	p, err := OpenPager(dbFile)
-	if err != nil {
-		t.Fatalf("OpenPager: %v", err)
+	tests := []struct {
+		name    string
+		data    []byte
+		restore bool
+		wantErr bool
+	}{
+		{"complete", whole, true, false},
+		{"commit marker torn", append(bytes.Clone(whole), 0x54, 0x4D), true, false},
+		{"committed", binary.LittleEndian.AppendUint32(bytes.Clone(whole), walCommitMark), false, false},
+		{"empty", nil, false, false},
+		{"header torn", whole[:10], false, false},
+		{"record torn", whole[:walHeaderSize+100], false, false},
+		{"length written, content not", make([]byte, len(whole)), false, false},
+		{"record not written", edit(func(d []byte) []byte { clear(d[walHeaderSize:]); return d }), false, false},
+		{"database size not written", edit(func(d []byte) []byte { d[walDBPagesOff] = 0; return d }), false, false},
+		{"first format", edit(func(d []byte) []byte { WriteUint32(d, walMagicOff, walMagicOld); return d }), false, true},
+		{"other short file", []byte("hi"), false, true},
+		{"other file", []byte("important notes, not a WAL"), false, true},
 	}
-	page, _ := p.GetPage(0)
-	copy(page, []byte("original data"))
-	if err := p.Close(); err != nil {
-		t.Fatalf("Close: %v", err)
-	}
-
-	// Simulate a crash: create WAL with before-image, then modify the db file
-	wal, err := OpenWAL(dbFile)
-	if err != nil {
-		t.Fatalf("OpenWAL: %v", err)
-	}
-
-	// Read original page from disk
-	originalPage := make([]byte, PageSize)
-	f, _ := os.Open(dbFile)
-	_, _ = f.ReadAt(originalPage, 0)
-	_ = f.Close()
-
-	// Save before-image to WAL
-	if err := wal.SavePage(0, originalPage); err != nil {
-		t.Fatalf("SavePage: %v", err)
-	}
-	if err := wal.Sync(); err != nil {
-		t.Fatalf("Sync: %v", err)
-	}
-	_ = wal.file.Close() // close without commit marker or Remove
-
-	// Corrupt the data file to simulate partial flush
-	f2, _ := os.OpenFile(dbFile, os.O_RDWR, 0600)
-	corruptData := make([]byte, PageSize)
-	copy(corruptData, []byte("corrupted data"))
-	_, _ = f2.WriteAt(corruptData, 0)
-	_ = f2.Sync()
-	_ = f2.Close()
-
-	// Recovery: OpenPager should detect WAL and restore before-image
-	p2, err := OpenPager(dbFile)
-	if err != nil {
-		t.Fatalf("OpenPager after crash: %v", err)
-	}
-	defer func() { _ = p2.Close() }()
-
-	recoveredPage, _ := p2.GetPage(0)
-	if string(recoveredPage[:13]) != "original data" {
-		t.Fatalf("expected 'original data' after recovery, got %q", string(recoveredPage[:13]))
-	}
-
-	// WAL file should be removed after recovery
-	if _, err := os.Stat(WALFilename(dbFile)); !os.IsNotExist(err) {
-		t.Fatal("WAL file should be removed after recovery")
-	}
-}
-
-func TestWALCommittedIsIgnored(t *testing.T) {
-	dir := t.TempDir()
-	dbFile := filepath.Join(dir, "test.db")
-
-	// Create a database
-	p, err := OpenPager(dbFile)
-	if err != nil {
-		t.Fatalf("OpenPager: %v", err)
-	}
-	page, _ := p.GetPage(0)
-	copy(page, []byte("original"))
-	if err := p.Close(); err != nil {
-		t.Fatalf("Close: %v", err)
-	}
-
-	// Create WAL with commit marker (simulates completed transaction)
-	wal, err := OpenWAL(dbFile)
-	if err != nil {
-		t.Fatalf("OpenWAL: %v", err)
-	}
-	oldPage := make([]byte, PageSize)
-	copy(oldPage, []byte("before-image"))
-	if err := wal.SavePage(0, oldPage); err != nil {
-		t.Fatalf("SavePage: %v", err)
-	}
-	// Write commit marker
-	marker := make([]byte, 4)
-	binary.LittleEndian.PutUint32(marker, walCommitMark)
-	_, _ = wal.file.Write(marker)
-	_ = wal.file.Sync()
-	_ = wal.file.Close()
-
-	// Modify data file (simulates committed changes)
-	f, _ := os.OpenFile(dbFile, os.O_RDWR, 0600)
-	newData := make([]byte, PageSize)
-	copy(newData, []byte("committed data"))
-	_, _ = f.WriteAt(newData, 0)
-	_ = f.Sync()
-	_ = f.Close()
-
-	// OpenPager should NOT restore WAL (it was committed)
-	p2, err := OpenPager(dbFile)
-	if err != nil {
-		t.Fatalf("OpenPager: %v", err)
-	}
-	defer func() { _ = p2.Close() }()
-
-	recoveredPage, _ := p2.GetPage(0)
-	if string(recoveredPage[:14]) != "committed data" {
-		t.Fatalf("committed data should be preserved, got %q", string(recoveredPage[:14]))
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			image, err := decodeWAL(tt.data)
+			if (err != nil) != tt.wantErr || (image != nil) != tt.restore {
+				t.Fatalf("image %v, err %v", image != nil, err)
+			}
+			if image != nil && (image.numPages != 3 || image.newPages != 4 || len(image.pages) != 1 || !bytes.Equal(image.pages[1], page)) {
+				t.Errorf("wrong image: %d pages in the database, %d saved", image.numPages, len(image.pages))
+			}
+		})
 	}
 }
 
@@ -132,9 +55,9 @@ func TestPagerTransactionCommit(t *testing.T) {
 	}
 
 	// Write initial data
-	page, _ := p.GetPage(0)
-	copy(page, []byte("initial"))
-	if err := p.Flush(); err != nil {
+	page := allocateCatalog(t, p)
+	copy(page[4:], []byte("initial"))
+	if err := p.flush(); err != nil {
 		t.Fatalf("Flush: %v", err)
 	}
 
@@ -144,7 +67,7 @@ func TestPagerTransactionCommit(t *testing.T) {
 	}
 
 	// Modify page
-	copy(page, []byte("modified"))
+	copy(page[4:], []byte("modified"))
 
 	// Commit
 	if err := p.CommitTransaction(); err != nil {
@@ -168,8 +91,8 @@ func TestPagerTransactionCommit(t *testing.T) {
 	defer func() { _ = p2.Close() }()
 
 	page2, _ := p2.GetPage(0)
-	if string(page2[:8]) != "modified" {
-		t.Fatalf("expected 'modified' after commit, got %q", string(page2[:8]))
+	if string(page2[4:12]) != "modified" {
+		t.Fatalf("expected 'modified' after commit, got %q", string(page2[4:12]))
 	}
 }
 
@@ -183,9 +106,9 @@ func TestPagerTransactionRollback(t *testing.T) {
 	}
 
 	// Write initial data
-	page, _ := p.GetPage(0)
-	copy(page, []byte("initial"))
-	if err := p.Flush(); err != nil {
+	page := allocateCatalog(t, p)
+	copy(page[4:], []byte("initial"))
+	if err := p.flush(); err != nil {
 		t.Fatalf("Flush: %v", err)
 	}
 
@@ -195,7 +118,7 @@ func TestPagerTransactionRollback(t *testing.T) {
 	}
 
 	// Modify page
-	copy(page, []byte("modified"))
+	copy(page[4:], []byte("modified"))
 
 	// Rollback
 	if err := p.RollbackTransaction(); err != nil {
@@ -204,8 +127,8 @@ func TestPagerTransactionRollback(t *testing.T) {
 
 	// Page should be restored
 	page, _ = p.GetPage(0)
-	if string(page[:7]) != "initial" {
-		t.Fatalf("expected 'initial' after rollback, got %q", string(page[:7]))
+	if string(page[4:11]) != "initial" {
+		t.Fatalf("expected 'initial' after rollback, got %q", string(page[4:11]))
 	}
 
 	// WAL should be removed
@@ -220,8 +143,8 @@ func TestMemoryPagerTransaction(t *testing.T) {
 	p := NewMemoryPager()
 
 	// Write initial data
-	page, _ := p.GetPage(0)
-	copy(page, []byte("initial"))
+	page := allocateCatalog(t, p)
+	copy(page[4:], []byte("initial"))
 
 	// Begin transaction
 	if err := p.BeginTransaction(); err != nil {
@@ -229,7 +152,7 @@ func TestMemoryPagerTransaction(t *testing.T) {
 	}
 
 	// Modify page
-	copy(page, []byte("modified"))
+	copy(page[4:], []byte("modified"))
 
 	// Rollback
 	if err := p.RollbackTransaction(); err != nil {
@@ -238,7 +161,7 @@ func TestMemoryPagerTransaction(t *testing.T) {
 
 	// Page should be restored
 	page, _ = p.GetPage(0)
-	if string(page[:7]) != "initial" {
-		t.Fatalf("expected 'initial' after rollback, got %q", string(page[:7]))
+	if string(page[4:11]) != "initial" {
+		t.Fatalf("expected 'initial' after rollback, got %q", string(page[4:11]))
 	}
 }

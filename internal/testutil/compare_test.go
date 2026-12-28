@@ -808,4 +808,68 @@ func TestCompareLike(t *testing.T) {
 	selectAndCompare(t, v, db, "SELECT * FROM t WHERE name LIKE 'xyz%'")
 	// Match all
 	selectAndCompare(t, v, db, "SELECT * FROM t WHERE name LIKE '%'")
+
+	// Every short pattern, for the ways a '%' can match too little at first.
+	execBoth(t, v, db, "CREATE TABLE words (id INTEGER PRIMARY KEY, w TEXT)")
+	for i, w := range []string{"", "a", "b", "ab", "aab", "aba", "abab", "aabab", "bbaab"} {
+		execBoth(t, v, db, fmt.Sprintf("INSERT INTO words VALUES (%d, '%s')", i, w))
+	}
+	// Characters of several bytes, and case, which matters except for ASCII.
+	for i, w := range []string{"山田", "山", "É", "é", "aÉ", "Z", "山ab"} {
+		execBoth(t, v, db, fmt.Sprintf("INSERT INTO words VALUES (%d, '%s')", 100+i, w))
+	}
+	for _, p := range []string{"山_", "_", "__", "%_", "%__", "______", "%田", "_田", "é", "É", "A_", "z", "%é", "%__ab"} {
+		selectAndCompare(t, v, db, "SELECT id FROM words WHERE w LIKE '"+p+"'")
+		selectAndCompare(t, v, db, "SELECT id FROM words WHERE w NOT LIKE '"+p+"'")
+	}
+
+	patterns := []string{""}
+	for range 5 {
+		for _, p := range patterns {
+			selectAndCompare(t, v, db, "SELECT id FROM words WHERE w LIKE '"+p+"'")
+		}
+		var longer []string
+		for _, p := range patterns {
+			for _, c := range []string{"a", "b", "_", "%"} {
+				longer = append(longer, p+c)
+			}
+		}
+		patterns = longer
+	}
+}
+
+// TestCompareMixedTypes compares every pair of column type and literal, since
+// reading a value as the wrong type silently selects other rows.
+func TestCompareMixedTypes(t *testing.T) {
+	v, db := newTestEnv(t)
+	execBoth(t, v, db, "CREATE TABLE t (id INTEGER PRIMARY KEY, n INTEGER, s TEXT)")
+	for i, n := range []string{"'-50'", "'-3'", "0", "5", "9", "10", "100", "2147483647", "NULL"} {
+		for j, s := range []string{"''", "'9'", "'10'", "'010'", "' 10 '", "'1e1'", "'abc'", "9784101010014", "NULL"} {
+			execBoth(t, v, db, fmt.Sprintf("INSERT INTO t VALUES (%d, %s, %s)", i*10+j, n, s))
+		}
+	}
+	for id := -9; id < 0; id++ {
+		execBoth(t, v, db, fmt.Sprintf("INSERT INTO t VALUES ('%d', NULL, NULL)", id))
+	}
+
+	operands := []string{"id", "n", "s"}
+	literals := []string{
+		"10", "010", "0", "99999999999", "9784101010014", "NULL",
+		"'10'", "'010'", "' 10 '", "'9'", "'-5'", "'9.5'", "'1e1'", "'abc'", "''", "'-'", "'inf'", "'0x10'", "'99999999999'",
+	}
+	for _, column := range operands {
+		for _, other := range append(literals, operands...) {
+			for _, op := range []string{"=", "!=", "<", "<=", ">", ">="} {
+				selectAndCompare(t, v, db, fmt.Sprintf("SELECT id FROM t WHERE %s %s %s ORDER BY id", column, op, other))
+				selectAndCompare(t, v, db, fmt.Sprintf("SELECT id FROM t WHERE %s %s %s ORDER BY id", other, op, column))
+			}
+		}
+	}
+	for _, where := range []string{
+		"id >= '2' AND id <= '10'", "id > 5 AND id < 5", "id = 5 AND n = '10'", "id = 5 AND id = 6",
+		"'20' <= id AND id < '030'", "id >= 80 AND id <= 2147483647", "id = '5' OR id = 7", "id > 2 AND id <= '1e1'",
+		"id >= '-5' AND id <= '5'", "id = '-5'", "'-5' = id AND id < 5", "20 <= id AND 30 > id", "30 >= id AND 20 < id",
+	} {
+		selectAndCompare(t, v, db, "SELECT id FROM t WHERE "+where+" ORDER BY id")
+	}
 }

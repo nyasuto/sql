@@ -13,7 +13,7 @@ func newTextTable(t *testing.T, primaryKey int) *Table {
 		Columns:    []ColumnSchema{{Name: "id", Type: ColumnTypeInt}, {Name: "s", Type: ColumnTypeText}},
 		PrimaryKey: primaryKey,
 	}
-	table, err := InitTable(schema, NewMemoryPager(), 1)
+	table, err := InitTable(schema, NewMemoryPager())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -25,7 +25,7 @@ func textRow(id, size int) *Row {
 	return &Row{Values: []Value{{Type: ColumnTypeInt, IntVal: int32(id)}, {Type: ColumnTypeText, StrVal: text}}}
 }
 
-func TestInsertRowsOfMixedSizes(t *testing.T) {
+func TestSafetyInsertRowsOfMixedSizes(t *testing.T) {
 	const overhead = 5 + 3 // INTEGER, then NULL flag and length of TEXT
 	maxText := MaxRowSize - overhead
 
@@ -87,7 +87,7 @@ func TestInsertRowsOfMixedSizes(t *testing.T) {
 	}
 }
 
-func TestInsertRowTooLarge(t *testing.T) {
+func TestSafetyInsertRowTooLarge(t *testing.T) {
 	table := newTextTable(t, 0)
 	if err := table.InsertRow(textRow(1, MaxRowSize-8)); err != nil {
 		t.Errorf("largest row: %v", err)
@@ -102,7 +102,7 @@ func TestInsertRowTooLarge(t *testing.T) {
 	}
 }
 
-func TestReplaceRow(t *testing.T) {
+func TestSafetyReplaceRow(t *testing.T) {
 	table := newTextTable(t, 0)
 	for id := 1; id <= 2; id++ {
 		if err := table.InsertRow(textRow(id, 3)); err != nil {
@@ -111,6 +111,9 @@ func TestReplaceRow(t *testing.T) {
 	}
 	if err := table.ReplaceRow(1, textRow(2, 5)); err == nil {
 		t.Error("expected error when the new key is taken")
+	}
+	if err := table.ReplaceRow(1, textRow(1, MaxRowSize)); err == nil {
+		t.Error("expected error when the new row is too large")
 	}
 	if _, err := table.FindRowByKey(1); err != nil {
 		t.Errorf("row 1 should remain after the failed replace: %v", err)

@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"sync"
@@ -15,6 +16,9 @@ const (
 	ColumnTypeInt  = "INTEGER"
 	ColumnTypeText = "TEXT"
 )
+
+// ErrKeyNotFound tells a missing row from a failure to read.
+var ErrKeyNotFound = errors.New("key not found")
 
 // Schema defines a table's structure.
 type Schema struct {
@@ -49,9 +53,12 @@ const leafCellHeaderSize = 4 + 2
 // MaxRowSize is the largest serialized row that fits in one page.
 const MaxRowSize = PageSize - LeafHeaderSize - leafCellHeaderSize
 
-// serializePool reuses buffers for row serialization in InsertRow.
+var errRowTooLarge = fmt.Errorf("row too large: the maximum is %d bytes", MaxRowSize)
+
+// serializePool reuses buffers for SerializeRow. Their size is what limits the
+// size of a row.
 var serializePool = sync.Pool{
-	New: func() any { b := make([]byte, PageSize); return &b },
+	New: func() any { b := make([]byte, MaxRowSize); return &b },
 }
 
 // splitBufPool reuses page-sized buffers for leaf split operations.
@@ -68,7 +75,7 @@ type Table struct {
 	NextRowID uint32 // auto-increment row ID when no primary key
 }
 
-// SerializeRow writes a row into the buffer.
+// SerializeRow writes a row into the buffer. It fails if the buffer is too small.
 // Returns the number of bytes written.
 func SerializeRow(schema *Schema, row *Row, buf []byte) (int, error) {
 	if len(row.Values) != len(schema.Columns) {
@@ -80,7 +87,7 @@ func SerializeRow(schema *Schema, row *Row, buf []byte) (int, error) {
 		val := row.Values[i]
 		// Write null flag byte: 1 = NULL, 0 = not NULL
 		if offset+1 > len(buf) {
-			return 0, fmt.Errorf("buffer overflow serializing null flag")
+			return 0, errRowTooLarge
 		}
 		if val.IsNull {
 			buf[offset] = 1
@@ -92,14 +99,14 @@ func SerializeRow(schema *Schema, row *Row, buf []byte) (int, error) {
 		switch col.Type {
 		case ColumnTypeInt:
 			if offset+4 > len(buf) {
-				return 0, fmt.Errorf("buffer overflow serializing INTEGER")
+				return 0, errRowTooLarge
 			}
 			WriteUint32(buf, offset, uint32(val.IntVal))
 			offset += 4
 		case ColumnTypeText:
 			strBytes := []byte(val.StrVal)
 			if offset+2+len(strBytes) > len(buf) {
-				return 0, fmt.Errorf("buffer overflow serializing TEXT")
+				return 0, errRowTooLarge
 			}
 			WriteUint16(buf, offset, uint16(len(strBytes)))
 			offset += 2
@@ -156,9 +163,9 @@ func DeserializeRow(schema *Schema, buf []byte) (*Row, int, error) {
 	return row, offset, nil
 }
 
-// InitTable initializes a new table with an empty leaf node as root.
-func InitTable(schema *Schema, pager *Pager, rootPage uint32) (*Table, error) {
-	page, err := pager.GetPage(rootPage)
+// InitTable creates a new table with an empty leaf node as root.
+func InitTable(schema *Schema, pager *Pager) (*Table, error) {
+	rootPage, page, err := pager.AllocatePage()
 	if err != nil {
 		return nil, err
 	}
@@ -198,12 +205,26 @@ func (t *Table) RestoreNextRowID() error {
 
 // InsertRow adds a row to the table's B-Tree.
 func (t *Table) InsertRow(row *Row) error {
-	return t.insertRow(t.getKey(row), row)
+	buf := serializePool.Get().(*[]byte)
+	defer serializePool.Put(buf)
+	size, err := SerializeRow(t.Schema, row, *buf)
+	if err != nil {
+		return err
+	}
+	return t.insertRow(t.getKey(row), (*buf)[:size])
 }
 
 // ReplaceRow replaces the row stored under key. In a table without a primary
 // key the row keeps its key, and so its position.
 func (t *Table) ReplaceRow(key uint32, row *Row) error {
+	// Do everything that can fail because of the new row before the old one is
+	// deleted.
+	buf := serializePool.Get().(*[]byte)
+	defer serializePool.Put(buf)
+	size, err := SerializeRow(t.Schema, row, *buf)
+	if err != nil {
+		return err
+	}
 	newKey := key
 	if t.Schema.PrimaryKey >= 0 {
 		newKey = t.getKey(row)
@@ -211,34 +232,26 @@ func (t *Table) ReplaceRow(key uint32, row *Row) error {
 	if newKey != key {
 		if _, err := t.FindRowByKey(newKey); err == nil {
 			return fmt.Errorf("duplicate key: %d", newKey)
+		} else if !errors.Is(err, ErrKeyNotFound) {
+			return err
 		}
 	}
 	if err := t.DeleteRowByKey(key); err != nil {
 		return err
 	}
-	return t.insertRow(newKey, row)
+	return t.insertRow(newKey, (*buf)[:size])
 }
 
-func (t *Table) insertRow(key uint32, row *Row) error {
-	bufPtr := serializePool.Get().(*[]byte)
-	buf := *bufPtr
-	rowSize, err := SerializeRow(t.Schema, row, buf)
+// insertRow stores a serialized row, which must not be larger than MaxRowSize.
+func (t *Table) insertRow(key uint32, rowData []byte) error {
+	// Find the leaf node where this key belongs
+	leafPageNum, err := t.findLeaf(key)
 	if err != nil {
-		serializePool.Put(bufPtr)
 		return err
 	}
-	if rowSize > MaxRowSize {
-		serializePool.Put(bufPtr)
-		return fmt.Errorf("row too large: %d bytes, maximum is %d", rowSize, MaxRowSize)
-	}
-	rowData := buf[:rowSize]
-
-	// Find the leaf node where this key belongs
-	leafPageNum := t.findLeaf(key)
 
 	leafPage, err := t.Pager.GetPage(leafPageNum)
 	if err != nil {
-		serializePool.Put(bufPtr)
 		return err
 	}
 
@@ -248,7 +261,6 @@ func (t *Table) insertRow(key uint32, row *Row) error {
 	for i := uint32(0); i < numCells; i++ {
 		cellKey := ReadUint32(leafPage, offset)
 		if cellKey == key {
-			serializePool.Put(bufPtr)
 			return fmt.Errorf("duplicate key: %d", key)
 		}
 		if cellKey > key {
@@ -260,31 +272,28 @@ func (t *Table) insertRow(key uint32, row *Row) error {
 
 	// Try to insert into the leaf
 	if InsertLeafCell(leafPage, key, rowData) {
-		serializePool.Put(bufPtr)
 		t.NumRows++
 		return nil
 	}
 
 	// Leaf is full, need to split
 	if err := t.splitAndInsert(leafPageNum, key, rowData); err != nil {
-		serializePool.Put(bufPtr)
 		return err
 	}
-	serializePool.Put(bufPtr)
 	t.NumRows++
 	return nil
 }
 
 // findLeaf traverses the B-Tree from root to find the leaf node for a key.
-func (t *Table) findLeaf(key uint32) uint32 {
+func (t *Table) findLeaf(key uint32) (uint32, error) {
 	pageNum := t.RootPage
 	for {
 		page, err := t.Pager.GetPage(pageNum)
 		if err != nil {
-			return pageNum
+			return 0, err
 		}
 		if GetNodeType(page) == NodeLeaf {
-			return pageNum
+			return pageNum, nil
 		}
 		pageNum = FindChildForKey(page, key)
 	}
@@ -331,8 +340,7 @@ func (t *Table) splitAndInsert(oldPageNum uint32, key uint32, rowData []byte) er
 	}
 
 	// Allocate a new page for the right half
-	newPageNum := t.Pager.NumPages()
-	newPage, err := t.Pager.GetPage(newPageNum)
+	newPageNum, newPage, err := t.Pager.AllocatePage()
 	if err != nil {
 		return err
 	}
@@ -435,8 +443,7 @@ func (t *Table) splitAndInsert(oldPageNum uint32, key uint32, rowData []byte) er
 // createNewRoot creates a new root internal node when the original root splits.
 func (t *Table) createNewRoot(leftPageNum, rightPageNum uint32, separatorKey uint32) error {
 	// Allocate a new page for the left child (copy old root content there)
-	newLeftPageNum := t.Pager.NumPages()
-	newLeftPage, err := t.Pager.GetPage(newLeftPageNum)
+	newLeftPageNum, newLeftPage, err := t.Pager.AllocatePage()
 	if err != nil {
 		return err
 	}
@@ -544,8 +551,7 @@ func (t *Table) insertIntoParent(leftPageNum, rightPageNum uint32, separatorKey 
 	medianKey := entries[splitIdx].key
 	medianChild := entries[splitIdx].child
 
-	newPageNum := t.Pager.NumPages()
-	newPage, err := t.Pager.GetPage(newPageNum)
+	newPageNum, newPage, err := t.Pager.AllocatePage()
 	if err != nil {
 		return err
 	}
@@ -664,7 +670,10 @@ func (t *Table) ScanRowsInRange(minKey, maxKey uint32) ([]*Row, error) {
 	var rows []*Row
 
 	// Find the leaf that would contain minKey
-	pageNum := t.findLeaf(minKey)
+	pageNum, err := t.findLeaf(minKey)
+	if err != nil {
+		return nil, err
+	}
 
 	for pageNum != NoPage {
 		page, err := t.Pager.GetPage(pageNum)
@@ -673,21 +682,21 @@ func (t *Table) ScanRowsInRange(minKey, maxKey uint32) ([]*Row, error) {
 		}
 
 		numCells := GetNumCells(page)
-		offsets := LeafCellOffsets(page, numCells)
-
+		offset := LeafHeaderSize
 		for i := uint32(0); i < numCells; i++ {
-			cellKey := ReadUint32(page, offsets[i])
+			cellKey := ReadUint32(page, offset)
 			if cellKey > maxKey {
 				return rows, nil
 			}
+			rowStart := offset + leafCellHeaderSize
+			offset = rowStart + int(ReadUint16(page, offset+4))
 			if cellKey >= minKey {
-				rs := int(ReadUint16(page, offsets[i]+4))
-				rowData := page[offsets[i]+6 : offsets[i]+6+rs]
+				rowData := page[rowStart:offset]
 				row, _, err := DeserializeRow(t.Schema, rowData)
 				if err != nil {
 					return nil, fmt.Errorf("deserialize row on page %d cell %d: %w", pageNum, i, err)
 				}
-				row.Key = ReadUint32(page, offsets[i])
+				row.Key = cellKey
 				rows = append(rows, row)
 			}
 		}
@@ -699,9 +708,13 @@ func (t *Table) ScanRowsInRange(minKey, maxKey uint32) ([]*Row, error) {
 }
 
 // FindRowByKey searches for a row with the given key using B-Tree traversal.
+// It returns ErrKeyNotFound if there is none.
 // Uses a single linear walk with early exit (no allocation).
 func (t *Table) FindRowByKey(key uint32) (*Row, error) {
-	leafPageNum := t.findLeaf(key)
+	leafPageNum, err := t.findLeaf(key)
+	if err != nil {
+		return nil, err
+	}
 	page, err := t.Pager.GetPage(leafPageNum)
 	if err != nil {
 		return nil, err
@@ -715,7 +728,11 @@ func (t *Table) FindRowByKey(key uint32) (*Row, error) {
 		if cellKey == key {
 			rowData := page[offset+6 : offset+6+rs]
 			row, _, err := DeserializeRow(t.Schema, rowData)
-			return row, err
+			if err != nil {
+				return nil, err
+			}
+			row.Key = key
+			return row, nil
 		}
 		if cellKey > key {
 			break
@@ -723,13 +740,17 @@ func (t *Table) FindRowByKey(key uint32) (*Row, error) {
 		offset += 4 + 2 + rs
 	}
 
-	return nil, fmt.Errorf("key %d not found", key)
+	return nil, fmt.Errorf("%w: %d", ErrKeyNotFound, key)
 }
 
 // DeleteRowByKey removes a row with the given key from the B-Tree.
+// It returns ErrKeyNotFound if there is none.
 // Uses a single linear walk with early exit (no allocation).
 func (t *Table) DeleteRowByKey(key uint32) error {
-	leafPageNum := t.findLeaf(key)
+	leafPageNum, err := t.findLeaf(key)
+	if err != nil {
+		return err
+	}
 	page, err := t.Pager.GetPage(leafPageNum)
 	if err != nil {
 		return err
@@ -751,5 +772,5 @@ func (t *Table) DeleteRowByKey(key uint32) error {
 		offset += 4 + 2 + rs
 	}
 
-	return fmt.Errorf("key %d not found", key)
+	return fmt.Errorf("%w: %d", ErrKeyNotFound, key)
 }

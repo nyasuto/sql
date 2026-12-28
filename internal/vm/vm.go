@@ -1,6 +1,7 @@
 package vm
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"sort"
@@ -22,13 +23,11 @@ type Result struct {
 
 // VM executes SQL statements against the storage engine.
 type VM struct {
-	pager    *storage.Pager
-	tables   map[string]*storage.Table
-	nextPage uint32 // next available page number
+	pager  *storage.Pager
+	tables map[string]*storage.Table
 
 	// Transaction state
 	inTransaction bool
-	txNextPage    uint32
 	txTableState  map[string]*txTableSnap // nil = table did not exist before tx
 }
 
@@ -43,9 +42,8 @@ type txTableSnap struct {
 // If the pager already has pages, the catalog is loaded from page 0.
 func New(pager *storage.Pager) (*VM, error) {
 	vm := &VM{
-		pager:    pager,
-		tables:   make(map[string]*storage.Table),
-		nextPage: 1, // page 0 is reserved for the catalog
+		pager:  pager,
+		tables: make(map[string]*storage.Table),
 	}
 
 	if pager.NumPages() > 0 {
@@ -64,12 +62,10 @@ func (vm *VM) loadCatalog() error {
 		return err
 	}
 
-	entries, nextPage, err := storage.DeserializeCatalog(page)
+	entries, err := storage.DeserializeCatalog(page)
 	if err != nil {
 		return err
 	}
-
-	vm.nextPage = nextPage
 
 	for _, e := range entries {
 		name := strings.ToLower(e.Schema.TableName)
@@ -106,7 +102,7 @@ func (vm *VM) saveCatalog() error {
 		})
 	}
 
-	return storage.SerializeCatalog(page, entries, vm.nextPage)
+	return storage.SerializeCatalog(page, entries, vm.pager.NumPages())
 }
 
 // Execute runs a SQL statement and returns the result, with Rows filled in.
@@ -173,19 +169,20 @@ func (vm *VM) execCreateTable(stmt *compiler.CreateTableStatement) (*Result, err
 		}
 	}
 
-	// Splits allocate pages straight from the pager, so vm.nextPage alone may
-	// point at a page that already holds another table's rows.
-	rootPage := max(vm.nextPage, vm.pager.NumPages())
-	vm.nextPage = rootPage + 1
-
-	table, err := storage.InitTable(schema, vm.pager, rootPage)
+	if vm.pager.NumPages() == 0 {
+		// The first page of a new database is the catalog.
+		if _, _, err := vm.pager.AllocatePage(); err != nil {
+			return nil, fmt.Errorf("create catalog: %w", err)
+		}
+	}
+	table, err := storage.InitTable(schema, vm.pager)
 	if err != nil {
 		return nil, fmt.Errorf("init table: %w", err)
 	}
 
 	vm.tables[name] = table
-
 	if err := vm.saveCatalog(); err != nil {
+		delete(vm.tables, name)
 		return nil, fmt.Errorf("save catalog: %w", err)
 	}
 
@@ -233,7 +230,7 @@ func (vm *VM) execInsert(stmt *compiler.InsertStatement) (*Result, error) {
 			if colIdx < 0 {
 				return nil, fmt.Errorf("unknown column %q in table %q", colName, stmt.TableName)
 			}
-			val, err := evalLiteral(stmt.Values[i], schema.Columns[colIdx].Type)
+			val, err := evalLiteral(stmt.Values[i], schema.Columns[colIdx])
 			if err != nil {
 				return nil, err
 			}
@@ -245,7 +242,7 @@ func (vm *VM) execInsert(stmt *compiler.InsertStatement) (*Result, error) {
 			return nil, fmt.Errorf("value count (%d) does not match column count (%d)", len(stmt.Values), len(schema.Columns))
 		}
 		for i, expr := range stmt.Values {
-			val, err := evalLiteral(expr, schema.Columns[i].Type)
+			val, err := evalLiteral(expr, schema.Columns[i])
 			if err != nil {
 				return nil, err
 			}
@@ -253,6 +250,11 @@ func (vm *VM) execInsert(stmt *compiler.InsertStatement) (*Result, error) {
 		}
 	}
 
+	if schema.PrimaryKey >= 0 {
+		if err := checkPrimaryKey(schema, row.Values[schema.PrimaryKey]); err != nil {
+			return nil, err
+		}
+	}
 	if err := table.InsertRow(row); err != nil {
 		return nil, fmt.Errorf("insert: %w", err)
 	}
@@ -280,69 +282,9 @@ func (vm *VM) execSelect(stmt *compiler.SelectStatement) (*Result, error) {
 		return nil, err
 	}
 
-	// Try primary key point lookup optimization
-	if key, ok := extractPrimaryKeyEquals(schema, stmt.Where); ok {
-		row, err := table.FindRowByKey(key)
-		if err != nil {
-			// Key not found — return empty result
-			return &Result{Columns: outputCols}, nil
-		}
-		rows := []*storage.Row{row}
-		rows = applyLimitOffset(rows, stmt.Limit, stmt.Offset)
-		return &Result{Columns: outputCols, Values: projectRows(rows, colIndices)}, nil
-	}
-
-	// Try primary key range scan optimization
-	if minKey, maxKey, remaining, ok := extractPrimaryKeyRange(schema, stmt.Where); ok {
-		rangeRows, err := table.ScanRowsInRange(minKey, maxKey)
-		if err != nil {
-			return nil, fmt.Errorf("range scan: %w", err)
-		}
-
-		var matchedRows []*storage.Row
-		for _, row := range rangeRows {
-			if remaining != nil {
-				match, err := evalWhere(schema, row, remaining)
-				if err != nil {
-					return nil, err
-				}
-				if !match {
-					continue
-				}
-			}
-			matchedRows = append(matchedRows, row)
-		}
-
-		if len(stmt.OrderBy) > 0 {
-			if err := sortRows(schema, matchedRows, stmt.OrderBy); err != nil {
-				return nil, err
-			}
-		}
-
-		matchedRows = applyLimitOffset(matchedRows, stmt.Limit, stmt.Offset)
-
-		return &Result{Columns: outputCols, Values: projectRows(matchedRows, colIndices)}, nil
-	}
-
-	// Scan all rows
-	allRows, err := table.ScanRows()
+	matchedRows, err := matchRows(table, stmt.Where)
 	if err != nil {
-		return nil, fmt.Errorf("scan: %w", err)
-	}
-
-	// Filter and collect matched rows
-	var matchedRows []*storage.Row
-	for _, row := range allRows {
-		if stmt.Where != nil {
-			match, err := evalWhere(schema, row, stmt.Where)
-			if err != nil {
-				return nil, err
-			}
-			if !match {
-				continue
-			}
-		}
-		matchedRows = append(matchedRows, row)
+		return nil, err
 	}
 
 	// Sort if ORDER BY is specified
@@ -430,24 +372,9 @@ func hasAggregate(columns []compiler.Expression) bool {
 func (vm *VM) execSelectAggregate(table *storage.Table, stmt *compiler.SelectStatement) (*Result, error) {
 	schema := table.Schema
 
-	// Scan all rows and apply WHERE filter
-	allRows, err := table.ScanRows()
+	matchedRows, err := matchRows(table, stmt.Where)
 	if err != nil {
-		return nil, fmt.Errorf("scan: %w", err)
-	}
-
-	var matchedRows []*storage.Row
-	for _, row := range allRows {
-		if stmt.Where != nil {
-			match, err := evalWhere(schema, row, stmt.Where)
-			if err != nil {
-				return nil, err
-			}
-			if !match {
-				continue
-			}
-		}
-		matchedRows = append(matchedRows, row)
+		return nil, err
 	}
 
 	// Compute each aggregate column
@@ -476,11 +403,7 @@ func (vm *VM) execSelectAggregate(table *storage.Table, stmt *compiler.SelectSta
 				return nil, err
 			}
 			colNames = append(colNames, fmt.Sprintf("MIN(%s)", schema.Columns[colIdx].Name))
-			val, err := computeMinMax(matchedRows, colIdx, false)
-			if err != nil {
-				return nil, err
-			}
-			values = append(values, val)
+			values = append(values, computeMinMax(matchedRows, colIdx, false))
 
 		case "MAX":
 			if len(fn.Args) != 1 {
@@ -491,11 +414,7 @@ func (vm *VM) execSelectAggregate(table *storage.Table, stmt *compiler.SelectSta
 				return nil, err
 			}
 			colNames = append(colNames, fmt.Sprintf("MAX(%s)", schema.Columns[colIdx].Name))
-			val, err := computeMinMax(matchedRows, colIdx, true)
-			if err != nil {
-				return nil, err
-			}
-			values = append(values, val)
+			values = append(values, computeMinMax(matchedRows, colIdx, true))
 
 		case "SUM":
 			if len(fn.Args) != 1 {
@@ -564,22 +483,19 @@ func resolveAggColumn(schema *storage.Schema, expr compiler.Expression) (int, er
 	return idx, nil
 }
 
-func computeMinMax(rows []*storage.Row, colIdx int, isMax bool) (any, error) {
+func computeMinMax(rows []*storage.Row, colIdx int, isMax bool) any {
 	if len(rows) == 0 {
-		return nil, nil
+		return nil
 	}
 
 	best := rows[0].Values[colIdx]
 	for _, row := range rows[1:] {
-		cmp, err := compareValues(row.Values[colIdx], best)
-		if err != nil {
-			return nil, err
-		}
-		if (isMax && cmp > 0) || (!isMax && cmp < 0) {
+		order := compareValues(row.Values[colIdx], best)
+		if (isMax && order > 0) || (!isMax && order < 0) {
 			best = row.Values[colIdx]
 		}
 	}
-	return resultValue(best), nil
+	return resultValue(best)
 }
 
 func computeSum(rows []*storage.Row, colIdx int) int64 {
@@ -607,125 +523,132 @@ func sortRows(schema *storage.Schema, rows []*storage.Row, orderBy []compiler.Or
 
 	sort.SliceStable(rows, func(i, j int) bool {
 		for _, c := range cols {
-			cmp, _ := compareValues(rows[i].Values[c.idx], rows[j].Values[c.idx])
-			if cmp == 0 {
+			order := compareValues(rows[i].Values[c.idx], rows[j].Values[c.idx])
+			if order == 0 {
 				continue
 			}
 			if c.desc {
-				return cmp > 0
+				return order > 0
 			}
-			return cmp < 0
+			return order < 0
 		}
 		return false
 	})
 	return nil
 }
 
-// extractPrimaryKeyEquals checks if the WHERE clause is a simple equality
-// condition on the primary key column (e.g., "id = 42"). Returns the key
-// value and true if optimizable, otherwise false.
-func extractPrimaryKeyEquals(schema *storage.Schema, where compiler.Expression) (uint32, bool) {
-	if schema.PrimaryKey < 0 {
-		return 0, false
+// matchRows returns the rows for which where is true, or all rows if it is nil,
+// in key order. Every statement with a WHERE clause selects its rows here, so
+// this is the place to add access paths such as indexes. An access path only
+// narrows down the rows to read; where is still evaluated on each of them.
+func matchRows(table *storage.Table, where compiler.Expression) ([]*storage.Row, error) {
+	// Otherwise a misspelt name goes unnoticed as long as no row is read.
+	if err := checkColumns(table.Schema, where); err != nil {
+		return nil, err
+	}
+
+	var candidates []*storage.Row
+	var err error
+	minKey, maxKey, ok := primaryKeyRange(table.Schema, where)
+	switch {
+	case ok && minKey == maxKey:
+		var row *storage.Row
+		row, err = table.FindRowByKey(minKey)
+		if err == nil {
+			candidates = []*storage.Row{row}
+		} else if errors.Is(err, storage.ErrKeyNotFound) {
+			err = nil
+		}
+	case ok:
+		candidates, err = table.ScanRowsInRange(minKey, maxKey)
+	default:
+		candidates, err = table.ScanRows()
+	}
+	if err != nil {
+		return nil, fmt.Errorf("scan: %w", err)
 	}
 	if where == nil {
-		return 0, false
+		return candidates, nil
 	}
 
-	bin, ok := where.(*compiler.BinaryExpr)
-	if !ok || bin.Op != compiler.TokenEquals {
-		return 0, false
+	var matched []*storage.Row
+	for _, row := range candidates {
+		ok, err := evalWhere(table.Schema, row, where)
+		if err != nil {
+			return nil, err
+		}
+		if ok {
+			matched = append(matched, row)
+		}
 	}
-
-	pkColName := strings.ToLower(schema.Columns[schema.PrimaryKey].Name)
-
-	// Check "column = literal" or "literal = column"
-	if key, ok := matchPKEquality(pkColName, bin.Left, bin.Right); ok {
-		return key, true
-	}
-	if key, ok := matchPKEquality(pkColName, bin.Right, bin.Left); ok {
-		return key, true
-	}
-
-	return 0, false
+	return matched, nil
 }
 
-// matchPKEquality checks if colExpr is the primary key column and valExpr is
-// an integer literal. Returns the key value if matched.
-func matchPKEquality(pkColName string, colExpr, valExpr compiler.Expression) (uint32, bool) {
-	ident, ok := colExpr.(*compiler.IdentExpr)
-	if !ok || strings.ToLower(ident.Name) != pkColName {
-		return 0, false
+// checkColumns returns an error if expr names a column that does not exist.
+func checkColumns(schema *storage.Schema, expr compiler.Expression) error {
+	switch e := expr.(type) {
+	case *compiler.IdentExpr:
+		if findColumn(schema, e.Name) < 0 {
+			return fmt.Errorf("unknown column %q", e.Name)
+		}
+	case *compiler.BinaryExpr:
+		return errors.Join(checkColumns(schema, e.Left), checkColumns(schema, e.Right))
+	case *compiler.LikeExpr:
+		return errors.Join(checkColumns(schema, e.Expr), checkColumns(schema, e.Pattern))
+	case *compiler.IsNullExpr:
+		return checkColumns(schema, e.Expr)
+	case *compiler.IsNotNullExpr:
+		return checkColumns(schema, e.Expr)
 	}
-	lit, ok := valExpr.(*compiler.IntegerLiteral)
-	if !ok {
-		return 0, false
-	}
-	n, err := strconv.ParseInt(lit.Value, 10, 32)
-	if err != nil || n < 0 {
-		return 0, false
-	}
-	return uint32(n), true
+	return nil
 }
 
-// extractPrimaryKeyRange detects WHERE clauses that contain range conditions
-// on the primary key (e.g., "id >= 10 AND id <= 20"). Returns (minKey, maxKey,
-// remaining WHERE clause, true) if optimizable. The remaining clause contains
-// any non-PK conditions that still need to be evaluated.
-func extractPrimaryKeyRange(schema *storage.Schema, where compiler.Expression) (uint32, uint32, compiler.Expression, bool) {
-	if schema.PrimaryKey < 0 || where == nil {
-		return 0, 0, nil, false
+// primaryKeyRange returns keys between which every row matching where must be,
+// for conditions such as "id = 5" and "id >= 10 AND id <= 20". Negative keys are
+// left to a full scan, since keys are stored unsigned and sort them last.
+func primaryKeyRange(schema *storage.Schema, where compiler.Expression) (minKey, maxKey uint32, ok bool) {
+	if schema.PrimaryKey < 0 || schema.Columns[schema.PrimaryKey].Type != storage.ColumnTypeInt || where == nil {
+		return 0, 0, false
 	}
+	pkColName := schema.Columns[schema.PrimaryKey].Name
 
-	pkColName := strings.ToLower(schema.Columns[schema.PrimaryKey].Name)
-
-	var minKey *uint32
-	var maxKey *uint32
-	var remaining []compiler.Expression
-
-	// Collect conditions from top-level AND chain
-	conditions := flattenAnd(where)
-
-	for _, cond := range conditions {
-		bin, ok := cond.(*compiler.BinaryExpr)
-		if !ok {
-			remaining = append(remaining, cond)
+	hasMin, hasMax := false, false
+	atLeast := func(key uint32) {
+		if !hasMin || key > minKey {
+			minKey, hasMin = key, true
+		}
+	}
+	atMost := func(key uint32) {
+		if !hasMax || key < maxKey {
+			maxKey, hasMax = key, true
+		}
+	}
+	for _, cond := range flattenAnd(where) {
+		bin, isBinary := cond.(*compiler.BinaryExpr)
+		if !isBinary {
 			continue
 		}
-
-		if key, bound := matchPKBound(pkColName, bin); bound != "" {
-			switch bound {
-			case "min":
-				if minKey == nil || key > *minKey {
-					minKey = &key
-				}
-			case "max":
-				if maxKey == nil || key < *maxKey {
-					maxKey = &key
-				}
-			}
-		} else {
-			remaining = append(remaining, cond)
+		op := bin.Op
+		key, isBound := primaryKeyBound(pkColName, bin.Left, bin.Right)
+		if !isBound {
+			key, isBound = primaryKeyBound(pkColName, bin.Right, bin.Left)
+			op = flipOp(op)
+		}
+		if !isBound {
+			continue
+		}
+		// Including the key itself for < and > reads one row too many at most.
+		switch op {
+		case compiler.TokenEquals:
+			atLeast(key)
+			atMost(key)
+		case compiler.TokenGT, compiler.TokenGTEq:
+			atLeast(key)
+		case compiler.TokenLT, compiler.TokenLTEq:
+			atMost(key)
 		}
 	}
-
-	if minKey == nil || maxKey == nil {
-		return 0, 0, nil, false
-	}
-	if *minKey > *maxKey {
-		return 0, 0, nil, false
-	}
-
-	var remainExpr compiler.Expression
-	for _, r := range remaining {
-		if remainExpr == nil {
-			remainExpr = r
-		} else {
-			remainExpr = &compiler.BinaryExpr{Left: remainExpr, Op: compiler.TokenAnd, Right: r}
-		}
-	}
-
-	return *minKey, *maxKey, remainExpr, true
+	return minKey, maxKey, hasMin && hasMax
 }
 
 // flattenAnd extracts all conditions from a top-level AND chain.
@@ -737,50 +660,27 @@ func flattenAnd(expr compiler.Expression) []compiler.Expression {
 	return append(flattenAnd(bin.Left), flattenAnd(bin.Right)...)
 }
 
-// matchPKBound checks if a binary expression is a bound condition on the primary key.
-// Returns the key value and "min" for >= / >, "max" for <= / <, or "" if not a PK bound.
-func matchPKBound(pkColName string, bin *compiler.BinaryExpr) (uint32, string) {
-	// Check "col op lit"
-	if key, bound := matchPKBoundDir(pkColName, bin.Left, bin.Right, bin.Op); bound != "" {
-		return key, bound
+// primaryKeyBound returns the key if column is the primary key and value is a
+// literal that is one.
+func primaryKeyBound(pkColName string, column, value compiler.Expression) (uint32, bool) {
+	ident, ok := column.(*compiler.IdentExpr)
+	if !ok || !strings.EqualFold(ident.Name, pkColName) {
+		return 0, false
 	}
-	// Check "lit op col" (reversed)
-	if key, bound := matchPKBoundDir(pkColName, bin.Right, bin.Left, flipOp(bin.Op)); bound != "" {
-		return key, bound
-	}
-	return 0, ""
-}
-
-func matchPKBoundDir(pkColName string, colExpr, valExpr compiler.Expression, op compiler.TokenType) (uint32, string) {
-	ident, ok := colExpr.(*compiler.IdentExpr)
-	if !ok || strings.ToLower(ident.Name) != pkColName {
-		return 0, ""
-	}
-	lit, ok := valExpr.(*compiler.IntegerLiteral)
-	if !ok {
-		return 0, ""
-	}
-	n, err := strconv.ParseInt(lit.Value, 10, 32)
-	if err != nil || n < 0 {
-		return 0, ""
-	}
-	key := uint32(n)
-
-	switch op {
-	case compiler.TokenGTEq: // col >= val → min bound
-		return key, "min"
-	case compiler.TokenGT: // col > val → min bound (val+1)
-		return key + 1, "min"
-	case compiler.TokenLTEq: // col <= val → max bound
-		return key, "max"
-	case compiler.TokenLT: // col < val → max bound (val-1)
-		if key == 0 {
-			return 0, ""
-		}
-		return key - 1, "max"
+	var text string
+	switch lit := value.(type) {
+	case *compiler.IntegerLiteral:
+		text = lit.Value
+	case *compiler.StringLiteral:
+		text = lit.Value
 	default:
-		return 0, ""
+		return 0, false
 	}
+	n, err := strconv.ParseInt(text, 10, 32)
+	if err != nil || n < 0 {
+		return 0, false
+	}
+	return uint32(n), true
 }
 
 func flipOp(op compiler.TokenType) compiler.TokenType {
@@ -833,40 +733,43 @@ func findColumn(schema *storage.Schema, name string) int {
 	return -1
 }
 
-// evalLiteral evaluates a literal to be stored in a column of type colType.
-// A value of the other type is converted if that loses nothing, as in SQLite.
-func evalLiteral(expr compiler.Expression, colType string) (storage.Value, error) {
+// evalLiteral evaluates a literal to be stored in a column. A value of the
+// other type is converted if that loses nothing, as in SQLite. Errors name the
+// column but not the value, which may be a secret passed in the wrong place.
+func evalLiteral(expr compiler.Expression, col storage.ColumnSchema) (storage.Value, error) {
 	var text string
 	switch e := expr.(type) {
 	case *compiler.IntegerLiteral:
-		text = e.Value
+		text = integerText(e)
 	case *compiler.StringLiteral:
 		text = e.Value
 	case *compiler.NullLiteral:
-		return storage.Value{Type: colType, IsNull: true}, nil
+		return storage.Value{Type: col.Type, IsNull: true}, nil
 	default:
 		return storage.Value{}, fmt.Errorf("unsupported value expression: %T", expr)
 	}
 
-	if colType == storage.ColumnTypeText {
-		return storage.Value{Type: colType, StrVal: text}, nil
+	if col.Type == storage.ColumnTypeText {
+		return storage.Value{Type: col.Type, StrVal: text}, nil
 	}
-	n, err := parseInteger(text)
+	n, err := strconv.ParseInt(text, 10, 32)
+	if errors.Is(err, strconv.ErrRange) {
+		return storage.Value{}, fmt.Errorf("value for column %q is out of range (32-bit INTEGER)", col.Name)
+	}
 	if err != nil {
-		return storage.Value{}, err
+		return storage.Value{}, fmt.Errorf("value for INTEGER column %q is not an integer", col.Name)
 	}
-	return storage.Value{Type: colType, IntVal: n}, nil
+	return storage.Value{Type: col.Type, IntVal: int32(n)}, nil
 }
 
-func parseInteger(s string) (int32, error) {
-	n, err := strconv.ParseInt(s, 10, 32)
-	if errors.Is(err, strconv.ErrRange) {
-		return 0, fmt.Errorf("integer out of range (32-bit): %s", s)
+// checkPrimaryKey rejects NULL, which would be stored under the same key as 0.
+// Rows that an earlier version stored that way can still be read, updated and
+// deleted.
+func checkPrimaryKey(schema *storage.Schema, value storage.Value) error {
+	if value.IsNull {
+		return fmt.Errorf("primary key %q cannot be NULL", schema.Columns[schema.PrimaryKey].Name)
 	}
-	if err != nil {
-		return 0, fmt.Errorf("invalid integer: %q", s)
-	}
-	return int32(n), nil
+	return nil
 }
 
 func evalWhere(schema *storage.Schema, row *storage.Row, expr compiler.Expression) (bool, error) {
@@ -897,188 +800,89 @@ func evalWhere(schema *storage.Schema, row *storage.Row, expr compiler.Expressio
 			return false, fmt.Errorf("unsupported binary operator in WHERE")
 		}
 	case *compiler.LikeExpr:
-		leftVal, err := resolveValue(schema, row, e.Expr)
+		text, err := resolveOperand(schema, row, e.Expr)
 		if err != nil {
 			return false, err
 		}
-		patVal, err := resolveValue(schema, row, e.Pattern)
+		pattern, err := resolveOperand(schema, row, e.Pattern)
 		if err != nil {
 			return false, err
 		}
-		if leftVal.IsNull || patVal.IsNull {
+		if text.isNull || pattern.isNull {
 			return false, nil
 		}
-		var text, pattern string
-		if leftVal.Type == storage.ColumnTypeText {
-			text = leftVal.StrVal
-		} else {
-			text = fmt.Sprintf("%d", leftVal.IntVal)
-		}
-		if patVal.Type == storage.ColumnTypeText {
-			pattern = patVal.StrVal
-		} else {
-			pattern = fmt.Sprintf("%d", patVal.IntVal)
-		}
-		matched := matchLike(text, pattern)
+		matched := matchLike(text.text(), pattern.text())
 		if e.Not {
 			return !matched, nil
 		}
 		return matched, nil
 	case *compiler.IsNullExpr:
-		val, err := resolveValue(schema, row, e.Expr)
+		val, err := resolveOperand(schema, row, e.Expr)
 		if err != nil {
 			return false, err
 		}
-		return val.IsNull, nil
+		return val.isNull, nil
 	case *compiler.IsNotNullExpr:
-		val, err := resolveValue(schema, row, e.Expr)
+		val, err := resolveOperand(schema, row, e.Expr)
 		if err != nil {
 			return false, err
 		}
-		return !val.IsNull, nil
+		return !val.isNull, nil
 	default:
 		return false, fmt.Errorf("unsupported WHERE expression: %T", expr)
 	}
 }
 
 func evalComparison(schema *storage.Schema, row *storage.Row, expr *compiler.BinaryExpr) (bool, error) {
-	leftVal, err := resolveValue(schema, row, expr.Left)
+	left, err := resolveOperand(schema, row, expr.Left)
 	if err != nil {
 		return false, err
 	}
-	rightVal, err := resolveValue(schema, row, expr.Right)
+	right, err := resolveOperand(schema, row, expr.Right)
 	if err != nil {
 		return false, err
 	}
 
 	// SQL standard: any comparison with NULL yields false
-	if leftVal.IsNull || rightVal.IsNull {
+	if left.isNull || right.isNull {
 		return false, nil
 	}
 
-	cmp, err := compareValues(leftVal, rightVal)
-	if err != nil {
-		return false, err
-	}
+	order := compareOperands(left, right)
 
 	switch expr.Op {
 	case compiler.TokenEquals:
-		return cmp == 0, nil
+		return order == 0, nil
 	case compiler.TokenNotEq:
-		return cmp != 0, nil
+		return order != 0, nil
 	case compiler.TokenLT:
-		return cmp < 0, nil
+		return order < 0, nil
 	case compiler.TokenGT:
-		return cmp > 0, nil
+		return order > 0, nil
 	case compiler.TokenLTEq:
-		return cmp <= 0, nil
+		return order <= 0, nil
 	case compiler.TokenGTEq:
-		return cmp >= 0, nil
+		return order >= 0, nil
 	default:
 		return false, fmt.Errorf("unsupported comparison operator")
 	}
 }
 
-func resolveValue(schema *storage.Schema, row *storage.Row, expr compiler.Expression) (storage.Value, error) {
-	switch e := expr.(type) {
-	case *compiler.IdentExpr:
-		idx := findColumn(schema, e.Name)
-		if idx < 0 {
-			return storage.Value{}, fmt.Errorf("unknown column %q", e.Name)
-		}
-		return row.Values[idx], nil
-	case *compiler.IntegerLiteral:
-		n, err := parseInteger(e.Value)
-		if err != nil {
-			return storage.Value{}, err
-		}
-		return storage.Value{Type: storage.ColumnTypeInt, IntVal: n}, nil
-	case *compiler.StringLiteral:
-		return storage.Value{Type: storage.ColumnTypeText, StrVal: e.Value}, nil
-	case *compiler.NullLiteral:
-		return storage.Value{IsNull: true}, nil
+// compareValues orders two values of one column for ORDER BY, MIN and MAX. NULL
+// is lower than any other value. WHERE compares with compareOperands instead.
+func compareValues(a, b storage.Value) int {
+	switch {
+	case a.IsNull && b.IsNull:
+		return 0
+	case a.IsNull:
+		return -1
+	case b.IsNull:
+		return 1
+	case a.Type == storage.ColumnTypeInt:
+		return cmp.Compare(a.IntVal, b.IntVal)
 	default:
-		return storage.Value{}, fmt.Errorf("unsupported expression in comparison: %T", expr)
+		return cmp.Compare(a.StrVal, b.StrVal)
 	}
-}
-
-// matchLike implements SQL LIKE pattern matching.
-// '%' matches zero or more characters, '_' matches exactly one character.
-// SQLite LIKE is case-insensitive for ASCII by default.
-func matchLike(text, pattern string) bool {
-	textLower := strings.ToLower(text)
-	patLower := strings.ToLower(pattern)
-	return matchLikeRec(textLower, patLower)
-}
-
-func matchLikeRec(text, pattern string) bool {
-	for len(pattern) > 0 {
-		switch pattern[0] {
-		case '%':
-			// Skip consecutive '%'
-			for len(pattern) > 0 && pattern[0] == '%' {
-				pattern = pattern[1:]
-			}
-			if len(pattern) == 0 {
-				return true
-			}
-			for i := 0; i <= len(text); i++ {
-				if matchLikeRec(text[i:], pattern) {
-					return true
-				}
-			}
-			return false
-		case '_':
-			if len(text) == 0 {
-				return false
-			}
-			text = text[1:]
-			pattern = pattern[1:]
-		default:
-			if len(text) == 0 || text[0] != pattern[0] {
-				return false
-			}
-			text = text[1:]
-			pattern = pattern[1:]
-		}
-	}
-	return len(text) == 0
-}
-
-func compareValues(a, b storage.Value) (int, error) {
-	// NULL comparisons: NULL sorts lower than any value (for ORDER BY).
-	// For WHERE equality/inequality, evalComparison will return false for any
-	// comparison involving NULL, which matches SQL standard behavior.
-	if a.IsNull && b.IsNull {
-		return 0, nil
-	}
-	if a.IsNull {
-		return -1, nil
-	}
-	if b.IsNull {
-		return 1, nil
-	}
-
-	if a.Type == storage.ColumnTypeInt && b.Type == storage.ColumnTypeInt {
-		if a.IntVal < b.IntVal {
-			return -1, nil
-		}
-		if a.IntVal > b.IntVal {
-			return 1, nil
-		}
-		return 0, nil
-	}
-
-	// Compare as strings for TEXT or mixed types
-	sa := formatValue(a)
-	sb := formatValue(b)
-	if sa < sb {
-		return -1, nil
-	}
-	if sa > sb {
-		return 1, nil
-	}
-	return 0, nil
 }
 
 func (vm *VM) execDelete(stmt *compiler.DeleteStatement) (*Result, error) {
@@ -1088,46 +892,16 @@ func (vm *VM) execDelete(stmt *compiler.DeleteStatement) (*Result, error) {
 		return nil, fmt.Errorf("table %q does not exist", stmt.TableName)
 	}
 
-	schema := table.Schema
-
-	// Collect keys to delete
-	var keysToDelete []uint32
-
-	// Try primary key point deletion optimization
-	if stmt.Where != nil {
-		if key, ok := extractPrimaryKeyEquals(schema, stmt.Where); ok {
-			keysToDelete = append(keysToDelete, key)
+	rows, err := matchRows(table, stmt.Where)
+	if err != nil {
+		return nil, err
+	}
+	for _, row := range rows {
+		if err := table.DeleteRowByKey(row.Key); err != nil {
+			return nil, fmt.Errorf("delete: %w", err)
 		}
 	}
-
-	if len(keysToDelete) == 0 {
-		// Full scan to find matching rows
-		allRows, err := table.ScanRows()
-		if err != nil {
-			return nil, fmt.Errorf("scan: %w", err)
-		}
-
-		for _, row := range allRows {
-			if stmt.Where != nil {
-				match, err := evalWhere(schema, row, stmt.Where)
-				if err != nil {
-					return nil, err
-				}
-				if !match {
-					continue
-				}
-			}
-			keysToDelete = append(keysToDelete, row.Key)
-		}
-	}
-
-	// Delete collected keys
-	deleted := 0
-	for _, key := range keysToDelete {
-		if err := table.DeleteRowByKey(key); err == nil {
-			deleted++
-		}
-	}
+	deleted := len(rows)
 
 	return &Result{Message: fmt.Sprintf("%d row(s) deleted.", deleted), RowsAffected: deleted}, nil
 }
@@ -1144,7 +918,7 @@ func (vm *VM) execUpdate(stmt *compiler.UpdateStatement) (*Result, error) {
 	// Resolve SET clause column indices and values
 	type setEntry struct {
 		colIdx int
-		expr   compiler.Expression
+		value  storage.Value
 	}
 	var sets []setEntry
 	for _, sc := range stmt.SetClauses {
@@ -1152,54 +926,31 @@ func (vm *VM) execUpdate(stmt *compiler.UpdateStatement) (*Result, error) {
 		if idx < 0 {
 			return nil, fmt.Errorf("unknown column %q in SET clause", sc.Column)
 		}
-		sets = append(sets, setEntry{colIdx: idx, expr: sc.Value})
+		value, err := evalLiteral(sc.Value, schema.Columns[idx])
+		if err != nil {
+			return nil, err
+		}
+		if idx == schema.PrimaryKey {
+			if err := checkPrimaryKey(schema, value); err != nil {
+				return nil, err
+			}
+		}
+		sets = append(sets, setEntry{colIdx: idx, value: value})
 	}
 
-	// Collect rows to update
-	type updateTarget struct {
-		oldKey uint32
-		row    *storage.Row
-	}
-	var targets []updateTarget
-
-	allRows, err := table.ScanRows()
+	rows, err := matchRows(table, stmt.Where)
 	if err != nil {
-		return nil, fmt.Errorf("scan: %w", err)
+		return nil, err
 	}
-
-	for _, row := range allRows {
-		if stmt.Where != nil {
-			match, err := evalWhere(schema, row, stmt.Where)
-			if err != nil {
-				return nil, err
-			}
-			if !match {
-				continue
-			}
-		}
-		// Clone the row
-		cloned := &storage.Row{Values: make([]storage.Value, len(row.Values))}
-		copy(cloned.Values, row.Values)
-		targets = append(targets, updateTarget{oldKey: row.Key, row: cloned})
-	}
-
-	// Apply updates
-	updated := 0
-	for _, t := range targets {
-		// Apply SET values to the cloned row
+	for _, row := range rows {
 		for _, s := range sets {
-			val, err := evalLiteral(s.expr, schema.Columns[s.colIdx].Type)
-			if err != nil {
-				return nil, err
-			}
-			t.row.Values[s.colIdx] = val
+			row.Values[s.colIdx] = s.value
 		}
-
-		if err := table.ReplaceRow(t.oldKey, t.row); err != nil {
+		if err := table.ReplaceRow(row.Key, row); err != nil {
 			return nil, fmt.Errorf("update: %w", err)
 		}
-		updated++
 	}
+	updated := len(rows)
 
 	return &Result{Message: fmt.Sprintf("%d row(s) updated.", updated), RowsAffected: updated}, nil
 }
@@ -1214,7 +965,6 @@ func (vm *VM) execBegin() (*Result, error) {
 	}
 
 	vm.inTransaction = true
-	vm.txNextPage = vm.nextPage
 	vm.txTableState = make(map[string]*txTableSnap)
 	for name, t := range vm.tables {
 		vm.txTableState[name] = &txTableSnap{
@@ -1250,9 +1000,6 @@ func (vm *VM) execRollback() (*Result, error) {
 		return nil, fmt.Errorf("rollback: %w", err)
 	}
 
-	// Restore VM state
-	vm.nextPage = vm.txNextPage
-
 	// Restore table metadata
 	restoredTables := make(map[string]*storage.Table)
 	for name, snap := range vm.txTableState {
@@ -1266,18 +1013,4 @@ func (vm *VM) execRollback() (*Result, error) {
 	vm.inTransaction = false
 	vm.txTableState = nil
 	return &Result{Message: "Transaction rolled back."}, nil
-}
-
-func formatValue(v storage.Value) string {
-	if v.IsNull {
-		return ""
-	}
-	switch v.Type {
-	case storage.ColumnTypeInt:
-		return strconv.FormatInt(int64(v.IntVal), 10)
-	case storage.ColumnTypeText:
-		return v.StrVal
-	default:
-		return ""
-	}
 }

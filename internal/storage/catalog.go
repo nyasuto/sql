@@ -1,6 +1,8 @@
 package storage
 
 import (
+	"encoding/binary"
+	"errors"
 	"fmt"
 )
 
@@ -8,7 +10,8 @@ import (
 //
 //	Bytes 0-3:   magic number (0x53514C43 = "SQLC")
 //	Bytes 4-7:   number of tables (uint32)
-//	Bytes 8-11:  next page number (uint32) — global page allocator
+//	Bytes 8-11:  number of pages when the catalog was written (uint32). Not
+//	             read any more, but older versions allocate from here.
 //	Bytes 12+:   table entries (variable length)
 //
 // Table entry format:
@@ -30,8 +33,9 @@ const (
 
 	catalogMagicOffset  = 0
 	catalogNumTablesOff = 4
-	catalogNextPageOff  = 8
 	catalogEntriesOff   = 12
+
+	catalogEntrySize = 14 // without the names and columns
 )
 
 // CatalogEntry holds the metadata for a single table in the catalog.
@@ -41,93 +45,62 @@ type CatalogEntry struct {
 	NextRowID uint32
 }
 
-// SerializeCatalog writes the table catalog to page 0.
+// ErrNotDatabase is returned when a file does not start with a catalog.
+var ErrNotDatabase = errors.New("file is not a sqldb database")
+
+// SerializeCatalog writes the table catalog to page 0. After an error the page
+// is unchanged.
 func SerializeCatalog(page []byte, entries []*CatalogEntry, nextPage uint32) error {
-	// Clear the page
-	for i := range page {
-		page[i] = 0
-	}
+	le := binary.LittleEndian
+	data := make([]byte, 0, PageSize)
+	data = le.AppendUint32(data, CatalogMagic)
+	data = le.AppendUint32(data, uint32(len(entries)))
+	data = le.AppendUint32(data, nextPage)
 
-	WriteUint32(page, catalogMagicOffset, CatalogMagic)
-	WriteUint32(page, catalogNumTablesOff, uint32(len(entries)))
-	WriteUint32(page, catalogNextPageOff, nextPage)
-
-	offset := catalogEntriesOff
 	for _, e := range entries {
-		// Root page
-		if offset+4 > PageSize {
-			return fmt.Errorf("catalog overflow: too many tables")
-		}
-		WriteUint32(page, offset, e.RootPage)
-		offset += 4
+		data = le.AppendUint32(data, e.RootPage)
+		data = le.AppendUint32(data, e.NextRowID)
+		data = le.AppendUint16(data, uint16(int16(e.Schema.PrimaryKey)))
+		data = le.AppendUint16(data, uint16(len(e.Schema.Columns)))
+		data = le.AppendUint16(data, uint16(len(e.Schema.TableName)))
+		data = append(data, e.Schema.TableName...)
 
-		// Next row ID
-		WriteUint32(page, offset, e.NextRowID)
-		offset += 4
-
-		// Primary key index (as int16)
-		WriteUint16(page, offset, uint16(int16(e.Schema.PrimaryKey)))
-		offset += 2
-
-		// Number of columns
-		numCols := uint16(len(e.Schema.Columns))
-		WriteUint16(page, offset, numCols)
-		offset += 2
-
-		// Table name
-		nameBytes := []byte(e.Schema.TableName)
-		WriteUint16(page, offset, uint16(len(nameBytes)))
-		offset += 2
-		if offset+len(nameBytes) > PageSize {
-			return fmt.Errorf("catalog overflow: table name too long")
-		}
-		copy(page[offset:], nameBytes)
-		offset += len(nameBytes)
-
-		// Columns
 		for _, col := range e.Schema.Columns {
-			colNameBytes := []byte(col.Name)
-			if offset+2+len(colNameBytes)+1 > PageSize {
-				return fmt.Errorf("catalog overflow: column definition too long")
-			}
-			WriteUint16(page, offset, uint16(len(colNameBytes)))
-			offset += 2
-			copy(page[offset:], colNameBytes)
-			offset += len(colNameBytes)
-
-			// Column type: 0 = INTEGER, 1 = TEXT
+			data = le.AppendUint16(data, uint16(len(col.Name)))
+			data = append(data, col.Name...)
 			switch col.Type {
 			case ColumnTypeInt:
-				page[offset] = 0
+				data = append(data, 0)
 			case ColumnTypeText:
-				page[offset] = 1
+				data = append(data, 1)
 			default:
 				return fmt.Errorf("unknown column type: %s", col.Type)
 			}
-			offset++
 		}
 	}
 
+	if len(data) > PageSize {
+		return fmt.Errorf("too many tables or columns: their definitions take %d bytes, maximum is %d", len(data), PageSize)
+	}
+	clear(page)
+	copy(page, data)
 	return nil
 }
 
 // DeserializeCatalog reads the table catalog from page 0.
-// Returns nil entries and nextPage=1 if the page has no valid catalog.
-func DeserializeCatalog(page []byte) ([]*CatalogEntry, uint32, error) {
-	magic := ReadUint32(page, catalogMagicOffset)
-	if magic != CatalogMagic {
-		return nil, 1, nil // No catalog yet
+func DeserializeCatalog(page []byte) ([]*CatalogEntry, error) {
+	if ReadUint32(page, catalogMagicOffset) != CatalogMagic {
+		return nil, ErrNotDatabase
 	}
 
 	numTables := ReadUint32(page, catalogNumTablesOff)
-	nextPage := ReadUint32(page, catalogNextPageOff)
 
-	entries := make([]*CatalogEntry, 0, numTables)
+	var entries []*CatalogEntry // numTables is not trusted with an allocation
 	offset := catalogEntriesOff
 
 	for i := uint32(0); i < numTables; i++ {
-		if offset+12 > PageSize {
-			return nil, 0, fmt.Errorf("catalog corrupt: unexpected end of data")
+		if offset+catalogEntrySize > PageSize {
+			return nil, fmt.Errorf("catalog corrupt: unexpected end of data")
 		}
 
 		rootPage := ReadUint32(page, offset)
@@ -142,11 +115,15 @@ func DeserializeCatalog(page []byte) ([]*CatalogEntry, uint32, error) {
 		numCols := ReadUint16(page, offset)
 		offset += 2
 
+		if int(pkIndex) < -1 || int(pkIndex) >= int(numCols) {
+			return nil, fmt.Errorf("catalog corrupt: primary key is column %d of %d", pkIndex, numCols)
+		}
+
 		// Table name
 		nameLen := int(ReadUint16(page, offset))
 		offset += 2
 		if offset+nameLen > PageSize {
-			return nil, 0, fmt.Errorf("catalog corrupt: table name overflow")
+			return nil, fmt.Errorf("catalog corrupt: table name overflow")
 		}
 		tableName := string(page[offset : offset+nameLen])
 		offset += nameLen
@@ -155,12 +132,12 @@ func DeserializeCatalog(page []byte) ([]*CatalogEntry, uint32, error) {
 		columns := make([]ColumnSchema, numCols)
 		for j := uint16(0); j < numCols; j++ {
 			if offset+2 > PageSize {
-				return nil, 0, fmt.Errorf("catalog corrupt: column overflow")
+				return nil, fmt.Errorf("catalog corrupt: column overflow")
 			}
 			colNameLen := int(ReadUint16(page, offset))
 			offset += 2
 			if offset+colNameLen+1 > PageSize {
-				return nil, 0, fmt.Errorf("catalog corrupt: column name overflow")
+				return nil, fmt.Errorf("catalog corrupt: column name overflow")
 			}
 			colName := string(page[offset : offset+colNameLen])
 			offset += colNameLen
@@ -172,7 +149,7 @@ func DeserializeCatalog(page []byte) ([]*CatalogEntry, uint32, error) {
 			case 1:
 				colType = ColumnTypeText
 			default:
-				return nil, 0, fmt.Errorf("catalog corrupt: unknown column type %d", page[offset])
+				return nil, fmt.Errorf("catalog corrupt: unknown column type %d", page[offset])
 			}
 			offset++
 
@@ -190,5 +167,5 @@ func DeserializeCatalog(page []byte) ([]*CatalogEntry, uint32, error) {
 		})
 	}
 
-	return entries, nextPage, nil
+	return entries, nil
 }

@@ -3,9 +3,8 @@ package storage
 import (
 	"bytes"
 	"encoding/binary"
+	"errors"
 	"fmt"
-	"io"
-	"os"
 )
 
 const (
@@ -13,13 +12,22 @@ const (
 	MaxPages = 4096
 )
 
+var (
+	// ErrLocked is returned when the database file is already open.
+	ErrLocked = errors.New("database file is already open")
+	// ErrFull is returned when the database cannot grow any more. Pages are not
+	// reused, so deleting rows does not make room.
+	ErrFull = fmt.Errorf("database is full: it has used all %d pages", MaxPages)
+)
+
 // Pager manages fixed-size page I/O to a file.
 type Pager struct {
-	file       *os.File
+	fs         fileSystem
+	file       file // nil in memory
 	fileLen    int64
 	numPages   uint32
 	pages      [MaxPages][]byte
-	dbFilename string
+	dbFilename string // absolute, without symbolic links
 
 	// Transaction state
 	inTx         bool
@@ -31,68 +39,82 @@ type Pager struct {
 	failed error
 }
 
-// OpenPager opens or creates a database file and returns a Pager.
-// If a WAL file exists from an incomplete transaction, before-images
-// are restored to the database file.
+// OpenPager opens or creates a database file and returns a Pager. If an earlier
+// commit stopped partway, the file is first restored to its state before that
+// commit.
 func OpenPager(filename string) (*Pager, error) {
-	// WAL recovery before opening
-	records, err := RecoverWAL(filename)
-	if err != nil {
-		return nil, fmt.Errorf("WAL recovery: %w", err)
-	}
+	return openPager(osFileSystem{}, filename)
+}
 
-	f, err := os.OpenFile(filename, os.O_RDWR|os.O_CREATE, 0600)
+func openPager(fsys fileSystem, filename string) (*Pager, error) {
+	f, err := fsys.Open(filename, true)
 	if err != nil {
-		return nil, fmt.Errorf("open pager: %w", err)
+		return nil, err
 	}
-
-	fi, err := f.Stat()
-	if err != nil {
+	p := &Pager{fs: fsys, file: f}
+	if err := p.load(filename); err != nil {
 		_ = f.Close()
-		return nil, fmt.Errorf("stat file: %w", err)
+		return nil, err
 	}
-
-	fileLen := fi.Size()
-	if records != nil && fileLen%PageSize != 0 {
-		// The interrupted commit was extending the file. The partial page is
-		// new, so nothing that existed before the transaction is lost.
-		fileLen -= fileLen % PageSize
-		if err := f.Truncate(fileLen); err != nil {
-			_ = f.Close()
-			return nil, fmt.Errorf("WAL recovery truncate: %w", err)
-		}
-	}
-	if fileLen%PageSize != 0 {
-		_ = f.Close()
-		return nil, fmt.Errorf("corrupt file: size %d is not a multiple of page size %d", fileLen, PageSize)
-	}
-
-	p := &Pager{
-		file:       f,
-		fileLen:    fileLen,
-		numPages:   uint32(fileLen / PageSize),
-		dbFilename: filename,
-	}
-
-	// Apply WAL recovery: restore before-images to disk
-	if records != nil {
-		for pageNum, pageData := range records {
-			if pageNum < p.numPages {
-				offset := int64(pageNum) * PageSize
-				if _, err := f.WriteAt(pageData, offset); err != nil {
-					_ = f.Close()
-					return nil, fmt.Errorf("WAL recovery write page %d: %w", pageNum, err)
-				}
-			}
-		}
-		if err := f.Sync(); err != nil {
-			_ = f.Close()
-			return nil, fmt.Errorf("WAL recovery sync: %w", err)
-		}
-		_ = os.Remove(WALFilename(filename))
-	}
-
 	return p, nil
+}
+
+func (p *Pager) load(filename string) error {
+	// The WAL must be found again whatever name is used next time, even if the
+	// working directory changes in between.
+	var err error
+	if p.dbFilename, err = p.fs.Resolve(filename); err != nil {
+		return err
+	}
+	// Lock before recovery: a WAL next to a file in use belongs to its user.
+	if err := p.file.Lock(); err != nil {
+		return err
+	}
+	// Check the format before recovery as well: the WAL next to the file of
+	// another program is not ours to touch.
+	if err := p.checkFormat(true); err != nil {
+		return err
+	}
+	if err := rejectOldWAL(p.fs, filename); err != nil {
+		return err
+	}
+	if err := recoverDatabase(p.fs, p.file, p.dbFilename); err != nil {
+		return fmt.Errorf("WAL recovery: %w", err)
+	}
+	if err := p.checkFormat(false); err != nil {
+		return err
+	}
+
+	if p.fileLen, err = p.file.Size(); err != nil {
+		return err
+	}
+	if p.fileLen%PageSize != 0 {
+		return fmt.Errorf("corrupt file: size %d is not a multiple of page size %d", p.fileLen, PageSize)
+	}
+	if p.fileLen > MaxPages*PageSize {
+		return fmt.Errorf("corrupt file: size %d is over the maximum of %d", p.fileLen, MaxPages*PageSize)
+	}
+	p.numPages = uint32(p.fileLen / PageSize)
+	return nil
+}
+
+// checkFormat returns ErrNotDatabase unless the file is empty or starts like a
+// database. A first commit that stopped before it wrote page 0 leaves zeros
+// there, which are accepted if beforeRecovery is set.
+func (p *Pager) checkFormat(beforeRecovery bool) error {
+	size, err := p.file.Size()
+	if err != nil || size == 0 {
+		return err
+	}
+	start := make([]byte, min(size, 4))
+	if _, err := p.file.ReadAt(start, 0); err != nil {
+		return err
+	}
+	isDatabase := len(start) == 4 && ReadUint32(start, 0) == CatalogMagic
+	if isDatabase || beforeRecovery && isZero(start) {
+		return nil
+	}
+	return ErrNotDatabase
 }
 
 // NewMemoryPager creates an in-memory pager (no file backing).
@@ -110,35 +132,40 @@ func (p *Pager) InTransaction() bool {
 	return p.inTx
 }
 
-// GetPage returns the page data for the given page number.
-// If the page is beyond the current file, a new empty page is allocated.
+// GetPage returns the data of an existing page. Changes to it are written to
+// disk by the next commit.
 func (p *Pager) GetPage(pageNum uint32) ([]byte, error) {
 	if p.failed != nil {
 		return nil, p.failed
 	}
-	if pageNum >= MaxPages {
-		return nil, fmt.Errorf("page number %d exceeds maximum %d", pageNum, MaxPages)
+	if pageNum >= p.numPages {
+		return nil, fmt.Errorf("page %d does not exist: the database has %d pages", pageNum, p.numPages)
 	}
-
 	if p.pages[pageNum] != nil {
 		return p.pages[pageNum], nil
 	}
 
 	page := make([]byte, PageSize)
-
-	if p.file != nil && pageNum < p.numPages {
-		offset := int64(pageNum) * PageSize
-		_, err := p.file.ReadAt(page, offset)
-		if err != nil && err != io.EOF {
-			return nil, fmt.Errorf("read page %d: %w", pageNum, err)
-		}
+	if _, err := p.file.ReadAt(page, int64(pageNum)*PageSize); err != nil {
+		return nil, fmt.Errorf("read page %d: %w", pageNum, err)
 	}
-
 	p.pages[pageNum] = page
-	if pageNum >= p.numPages {
-		p.numPages = pageNum + 1
-	}
 	return page, nil
+}
+
+// AllocatePage adds a zeroed page to the end of the database. It is the only
+// way to get a new page, so that no two tables share one.
+func (p *Pager) AllocatePage() (uint32, []byte, error) {
+	if p.failed != nil {
+		return 0, nil, p.failed
+	}
+	if p.numPages >= MaxPages {
+		return 0, nil, ErrFull
+	}
+	pageNum := p.numPages
+	p.pages[pageNum] = make([]byte, PageSize)
+	p.numPages++
+	return pageNum, p.pages[pageNum], nil
 }
 
 // BeginTransaction starts a new transaction.
@@ -171,29 +198,33 @@ func (p *Pager) BeginTransaction() error {
 // CommitTransaction commits the current transaction. When it returns nil, the
 // changes are on disk.
 //
-// The on-disk content of every page about to change is saved to the WAL and
-// synced before the database file is touched. The commit marker is written only
-// after the database file is synced, so a crash at any earlier point restores
-// the state before the transaction.
-//
 // If it returns an error, the transaction is still open and must be rolled back.
 func (p *Pager) CommitTransaction() error {
 	if !p.inTx {
 		return fmt.Errorf("no transaction in progress")
 	}
-
-	if p.file != nil {
-		if err := p.commitToDisk(); err != nil {
-			return err
-		}
+	if err := p.flush(); err != nil {
+		return err
 	}
-
 	p.snapshots = nil
 	p.inTx = false
 	return nil
 }
 
-func (p *Pager) commitToDisk() error {
+// flush writes the changed pages to disk, all of them or none. It is the only
+// place that writes to an open database file.
+//
+// The content about to be overwritten is saved to the WAL and synced before the
+// database file is touched. The WAL is marked as committed only after the
+// database file is synced, so a crash at any earlier point restores the state
+// before the call. In a transaction only CommitTransaction may call it.
+func (p *Pager) flush() error {
+	if p.file == nil {
+		return nil
+	}
+	if p.failed != nil {
+		return p.failed
+	}
 	changed, before, err := p.changedPages()
 	if err != nil {
 		return err
@@ -202,52 +233,46 @@ func (p *Pager) commitToDisk() error {
 		return nil
 	}
 
-	wal, err := OpenWAL(p.dbFilename)
+	w, err := createWAL(p.fs, p.dbFilename, before)
 	if err != nil {
 		return err
 	}
-	if err := wal.saveAll(before); err != nil {
-		_ = wal.Remove() // the database file has not been touched yet
-		return err
-	}
-
 	for _, i := range changed {
 		if _, err := p.file.WriteAt(p.pages[i], int64(i)*PageSize); err != nil {
-			return p.fail(wal, fmt.Errorf("commit page %d: %w", i, err))
+			return p.fail(w, fmt.Errorf("write page %d: %w", i, err))
 		}
 	}
 	if err := p.file.Sync(); err != nil {
-		return p.fail(wal, fmt.Errorf("commit sync: %w", err))
+		return p.fail(w, fmt.Errorf("sync database: %w", err))
 	}
-	if err := wal.Commit(); err != nil {
-		return p.fail(wal, err)
+	if err := w.commit(); err != nil {
+		return p.fail(w, err)
 	}
-	p.fileLen = max(p.fileLen, int64(p.numPages)*PageSize)
+	p.fileLen = int64(p.numPages) * PageSize
 
-	_ = wal.Remove() // already marked as committed, so a leftover file is harmless
+	_ = w.remove() // already marked as committed, so a leftover file is harmless
 	return nil
 }
 
 // changedPages returns the cached pages that differ from the database file, and
-// the on-disk content of those that already exist there.
-func (p *Pager) changedPages() ([]uint32, map[uint32][]byte, error) {
+// what the file contains now.
+func (p *Pager) changedPages() ([]uint32, databaseImage, error) {
 	var changed []uint32
-	before := make(map[uint32][]byte)
+	before := databaseImage{numPages: uint32(p.fileLen / PageSize), newPages: p.numPages, pages: make(map[uint32][]byte)}
 	disk := make([]byte, PageSize)
 
 	for i := uint32(0); i < p.numPages; i++ {
 		if p.pages[i] == nil {
 			continue
 		}
-		offset := int64(i) * PageSize
-		if offset < p.fileLen {
-			if _, err := p.file.ReadAt(disk, offset); err != nil {
-				return nil, nil, fmt.Errorf("read page %d: %w", i, err)
+		if i < before.numPages {
+			if _, err := p.file.ReadAt(disk, int64(i)*PageSize); err != nil {
+				return nil, before, fmt.Errorf("read page %d: %w", i, err)
 			}
 			if bytes.Equal(disk, p.pages[i]) {
 				continue
 			}
-			before[i] = bytes.Clone(disk)
+			before.pages[i] = bytes.Clone(disk)
 		}
 		changed = append(changed, i)
 	}
@@ -256,8 +281,8 @@ func (p *Pager) changedPages() ([]uint32, map[uint32][]byte, error) {
 
 // fail records that the database file may be half written. The WAL stays on
 // disk so that the next OpenPager restores the file.
-func (p *Pager) fail(wal *WAL, err error) error {
-	_ = wal.file.Close()
+func (p *Pager) fail(w *wal, err error) error {
+	_ = w.file.Close()
 	p.failed = fmt.Errorf("database must be reopened after a failed commit: %w", err)
 	return p.failed
 }
@@ -291,47 +316,21 @@ func (p *Pager) RollbackTransaction() error {
 	return nil
 }
 
-// Flush writes all cached pages to disk.
-func (p *Pager) Flush() error {
-	if p.file == nil {
-		return nil
-	}
-
-	for i := uint32(0); i < p.numPages; i++ {
-		if p.pages[i] == nil {
-			continue
-		}
-		offset := int64(i) * PageSize
-		if _, err := p.file.WriteAt(p.pages[i], offset); err != nil {
-			return fmt.Errorf("flush page %d: %w", i, err)
-		}
-	}
-
-	if err := p.file.Sync(); err != nil {
-		return err
-	}
-	p.fileLen = max(p.fileLen, int64(p.numPages)*PageSize)
-	return nil
-}
-
-// Close flushes and closes the pager. A transaction still in progress is
-// rolled back.
+// Close writes the changes made outside a transaction and closes the pager. A
+// transaction still in progress is rolled back.
 func (p *Pager) Close() error {
 	if p.inTx {
 		if err := p.RollbackTransaction(); err != nil {
 			return err
 		}
 	}
+	if p.file == nil {
+		return nil
+	}
 	if p.failed != nil {
-		return p.file.Close() // cached pages must not reach the file
+		return p.file.Close() // the failed commit has already been reported
 	}
-	if err := p.Flush(); err != nil {
-		return err
-	}
-	if p.file != nil {
-		return p.file.Close()
-	}
-	return nil
+	return errors.Join(p.flush(), p.file.Close())
 }
 
 // Helper functions for encoding/decoding within pages.

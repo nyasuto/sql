@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -12,15 +13,15 @@ func TestMemoryPager(t *testing.T) {
 		t.Fatalf("expected 0 pages, got %d", p.NumPages())
 	}
 
-	page, err := p.GetPage(0)
+	_, page, err := p.AllocatePage()
 	if err != nil {
-		t.Fatalf("GetPage(0): %v", err)
+		t.Fatalf("AllocatePage: %v", err)
 	}
 	if len(page) != PageSize {
 		t.Fatalf("expected page size %d, got %d", PageSize, len(page))
 	}
 	if p.NumPages() != 1 {
-		t.Fatalf("expected 1 page after GetPage(0), got %d", p.NumPages())
+		t.Fatalf("expected 1 page after AllocatePage, got %d", p.NumPages())
 	}
 
 	// Write and read back
@@ -34,6 +35,18 @@ func TestMemoryPager(t *testing.T) {
 	}
 }
 
+// allocateCatalog adds page 0, which must start like a catalog for the file to
+// be opened again.
+func allocateCatalog(t *testing.T, p *Pager) []byte {
+	t.Helper()
+	_, page, err := p.AllocatePage()
+	if err != nil {
+		t.Fatal(err)
+	}
+	WriteUint32(page, catalogMagicOffset, CatalogMagic)
+	return page
+}
+
 func TestFilePager(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "test.db")
@@ -44,11 +57,8 @@ func TestFilePager(t *testing.T) {
 		t.Fatalf("OpenPager: %v", err)
 	}
 
-	page, err := p.GetPage(0)
-	if err != nil {
-		t.Fatalf("GetPage(0): %v", err)
-	}
-	copy(page, []byte("testdata"))
+	page := allocateCatalog(t, p)
+	copy(page[4:], []byte("testdata"))
 
 	if err := p.Close(); err != nil {
 		t.Fatalf("Close: %v", err)
@@ -74,16 +84,23 @@ func TestFilePager(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetPage(0) after reopen: %v", err)
 	}
-	if string(page2[:8]) != "testdata" {
-		t.Fatalf("expected 'testdata', got %q", string(page2[:8]))
+	if string(page2[4:12]) != "testdata" {
+		t.Fatalf("expected 'testdata', got %q", string(page2[4:12]))
 	}
 }
 
 func TestPagerMaxPages(t *testing.T) {
 	p := NewMemoryPager()
-	_, err := p.GetPage(MaxPages)
-	if err == nil {
-		t.Fatal("expected error for page number exceeding MaxPages")
+	for range MaxPages {
+		if _, _, err := p.AllocatePage(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, _, err := p.AllocatePage(); !errors.Is(err, ErrFull) {
+		t.Errorf("err = %v, want ErrFull", err)
+	}
+	if _, err := p.GetPage(MaxPages); err == nil {
+		t.Error("expected error for a page that does not exist")
 	}
 }
 
@@ -141,7 +158,7 @@ func TestTableInsertAndScan(t *testing.T) {
 		},
 	}
 
-	table, err := InitTable(schema, pager, 0)
+	table, err := InitTable(schema, pager)
 	if err != nil {
 		t.Fatalf("InitTable: %v", err)
 	}
