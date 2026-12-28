@@ -50,6 +50,13 @@ func TestDriver(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	if n := execSQL(t, db, "INSERT INTO books VALUES (9, 'x', NULL)"); n != 1 {
+		t.Errorf("INSERT affected %d rows, want 1", n)
+	}
+	if n := execSQL(t, db, "DELETE FROM books WHERE id >= 9"); n != 1 {
+		t.Errorf("DELETE affected %d rows, want 1", n)
+	}
+
 	// RowsAffected tells whether the book was still available.
 	lend := "UPDATE books SET borrower = ? WHERE id = ? AND borrower IS NULL"
 	if n := execSQL(t, db, lend, "O'Brien", 1); n != 1 {
@@ -127,5 +134,22 @@ func TestDriverTx(t *testing.T) {
 	var n int
 	if err := db.QueryRow("SELECT COUNT(*) FROM t").Scan(&n); err != nil || n != 1 {
 		t.Errorf("%d rows, err %v, want 1", n, err)
+	}
+}
+
+func TestDriverCanceledContext(t *testing.T) {
+	db := openSQL(t, Memory)
+	execSQL(t, db, "CREATE TABLE t (id INTEGER PRIMARY KEY)")
+	conn, err := db.Conn(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close() }()
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	for i := range 50 {
+		if _, err := conn.ExecContext(ctx, "INSERT INTO t VALUES (?)", i); !errors.Is(err, context.Canceled) {
+			t.Fatalf("err = %v, want context.Canceled", err)
+		}
 	}
 }

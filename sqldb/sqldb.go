@@ -22,7 +22,8 @@
 // transaction therefore deadlocks; use the methods of Tx instead.
 //
 // A database file must be opened by only one DB at a time, in one process.
-// This is not checked, and breaking the rule corrupts the file.
+// Open returns ErrLocked otherwise. This is not checked on Windows and on file
+// systems without locks, where breaking the rule corrupts the file.
 package sqldb
 
 import (
@@ -47,6 +48,12 @@ var (
 	// ErrTxFailed is returned by operations on a transaction in which an Exec
 	// has failed. Only Rollback is possible.
 	ErrTxFailed = errors.New("sqldb: an earlier statement in the transaction failed; roll it back")
+	// ErrLocked is returned by Open if the file is open in another DB, in this
+	// or another process.
+	ErrLocked = storage.ErrLocked
+	// ErrNotDatabase is returned by Open for a file that is not a database.
+	// The file is left unchanged.
+	ErrNotDatabase = storage.ErrNotDatabase
 )
 
 // DB is an open database.
@@ -195,6 +202,9 @@ func (db *DB) begin(ctx context.Context) (*Tx, error) {
 
 // acquire waits for the turn to use the database.
 func (db *DB) acquire(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err // select picks at random if the turn is free as well
+	}
 	select {
 	case db.turn <- struct{}{}:
 		return nil

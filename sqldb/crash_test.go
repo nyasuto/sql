@@ -12,9 +12,12 @@ import (
 
 const crashPathEnv = "SQLDB_CRASH_TEST_PATH"
 
-// TestKillDuringWrites kills a writing process with SIGKILL again and again.
+// TestSafetyKillDuringWrites kills a writing process with SIGKILL again and again.
 // Every acknowledged loan must survive, and the two tables must always agree.
-func TestKillDuringWrites(t *testing.T) {
+//
+// The kill rarely hits the short time in which files are written, and the kernel
+// keeps unsynced data. TestSafetyCrashAtEveryStep in internal/storage covers both.
+func TestSafetyKillDuringWrites(t *testing.T) {
 	if path := os.Getenv(crashPathEnv); path != "" {
 		writeUntilKilled(t, path)
 		return
@@ -58,7 +61,7 @@ func TestKillDuringWrites(t *testing.T) {
 // time, and returns the last id it reported as committed.
 func runAndKill(t *testing.T, path string, after time.Duration) int64 {
 	t.Helper()
-	cmd := exec.Command(os.Args[0], "-test.run=^TestKillDuringWrites$")
+	cmd := exec.Command(os.Args[0], "-test.run=^TestSafetyKillDuringWrites$")
 	cmd.Env = append(os.Environ(), crashPathEnv+"="+path)
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {

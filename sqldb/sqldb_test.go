@@ -72,7 +72,7 @@ func count(t *testing.T, q querier, table string) int64 {
 	return queryAll(t, q, "SELECT COUNT(*) FROM "+table)[0][0].(int64)
 }
 
-func TestValuesSurviveReopen(t *testing.T) {
+func TestSafetyValuesSurviveReopen(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "library.db")
 	want := [][]any{
 		{int64(-1), "O'Brien"},
@@ -208,7 +208,7 @@ func TestScan(t *testing.T) {
 	}
 }
 
-func TestRejectedStatements(t *testing.T) {
+func TestSafetyRejectedStatements(t *testing.T) {
 	db := openMemory(t, "CREATE TABLE t (id INTEGER PRIMARY KEY)", "INSERT INTO t VALUES (1)")
 	for _, query := range []string{
 		"SELECT * FROM t", "BEGIN", "COMMIT", "ROLLBACK", "", "nonsense",
@@ -228,7 +228,7 @@ func TestRejectedStatements(t *testing.T) {
 	}
 }
 
-func TestFailedExecChangesNothing(t *testing.T) {
+func TestSafetyFailedExecChangesNothing(t *testing.T) {
 	db := openMemory(t, "CREATE TABLE t (id INTEGER PRIMARY KEY, s TEXT)")
 	for id := 1; id <= 3; id++ {
 		mustExec(t, db, "INSERT INTO t VALUES (?, 'x')", id)
@@ -340,9 +340,9 @@ func TestOpenError(t *testing.T) {
 	}
 }
 
-// TestConcurrentLoans lets many goroutines compete for the same books. Each
+// TestSafetyConcurrentLoans lets many goroutines compete for the same books. Each
 // book must be lent exactly once.
-func TestConcurrentLoans(t *testing.T) {
+func TestSafetyConcurrentLoans(t *testing.T) {
 	const books, borrowers = 10, 8
 	db := openMemory(t,
 		"CREATE TABLE books (id INTEGER PRIMARY KEY, borrower INTEGER)",
@@ -389,7 +389,7 @@ func TestConcurrentLoans(t *testing.T) {
 	}
 }
 
-func TestManyRowsInTwoTables(t *testing.T) {
+func TestSafetyManyRowsInTwoTables(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "library.db")
 	db := open(t, path)
 	for i, table := range []string{"a", "b"} {

@@ -1190,7 +1190,7 @@ func TestLikeWithNull(t *testing.T) {
 	}
 }
 
-func TestCreateTableAfterPageSplits(t *testing.T) {
+func TestSafetyCreateTableAfterPageSplits(t *testing.T) {
 	v := newTestVM()
 	execSQL(t, v, "CREATE TABLE a (id INTEGER PRIMARY KEY, s TEXT)")
 	for i := 0; i < 1000; i++ {
@@ -1207,7 +1207,7 @@ func TestCreateTableAfterPageSplits(t *testing.T) {
 	}
 }
 
-func TestTableWithoutPrimaryKey(t *testing.T) {
+func TestSafetyTableWithoutPrimaryKey(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "test.db")
 	open := func() (*VM, *storage.Pager) {
 		pager, err := storage.OpenPager(path)
@@ -1241,7 +1241,7 @@ func TestTableWithoutPrimaryKey(t *testing.T) {
 	}
 }
 
-func TestRollbackDropTable(t *testing.T) {
+func TestSafetyRollbackDropTable(t *testing.T) {
 	v := newTestVM()
 	execSQL(t, v, "CREATE TABLE t (id INTEGER PRIMARY KEY, s TEXT)")
 	execSQL(t, v, "INSERT INTO t VALUES (1, 'a')")
@@ -1256,7 +1256,7 @@ func TestRollbackDropTable(t *testing.T) {
 	}
 }
 
-func TestInsertConvertsToColumnType(t *testing.T) {
+func TestSafetyInsertConvertsToColumnType(t *testing.T) {
 	v := newTestVM()
 	execSQL(t, v, "CREATE TABLE t (n INTEGER, s TEXT)")
 	execSQL(t, v, "INSERT INTO t VALUES ('12', 34)")

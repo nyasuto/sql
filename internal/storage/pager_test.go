@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -12,15 +13,15 @@ func TestMemoryPager(t *testing.T) {
 		t.Fatalf("expected 0 pages, got %d", p.NumPages())
 	}
 
-	page, err := p.GetPage(0)
+	_, page, err := p.AllocatePage()
 	if err != nil {
-		t.Fatalf("GetPage(0): %v", err)
+		t.Fatalf("AllocatePage: %v", err)
 	}
 	if len(page) != PageSize {
 		t.Fatalf("expected page size %d, got %d", PageSize, len(page))
 	}
 	if p.NumPages() != 1 {
-		t.Fatalf("expected 1 page after GetPage(0), got %d", p.NumPages())
+		t.Fatalf("expected 1 page after AllocatePage, got %d", p.NumPages())
 	}
 
 	// Write and read back
@@ -44,9 +45,9 @@ func TestFilePager(t *testing.T) {
 		t.Fatalf("OpenPager: %v", err)
 	}
 
-	page, err := p.GetPage(0)
+	_, page, err := p.AllocatePage()
 	if err != nil {
-		t.Fatalf("GetPage(0): %v", err)
+		t.Fatalf("AllocatePage: %v", err)
 	}
 	copy(page, []byte("testdata"))
 
@@ -81,9 +82,16 @@ func TestFilePager(t *testing.T) {
 
 func TestPagerMaxPages(t *testing.T) {
 	p := NewMemoryPager()
-	_, err := p.GetPage(MaxPages)
-	if err == nil {
-		t.Fatal("expected error for page number exceeding MaxPages")
+	for range MaxPages {
+		if _, _, err := p.AllocatePage(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, _, err := p.AllocatePage(); !errors.Is(err, ErrFull) {
+		t.Errorf("err = %v, want ErrFull", err)
+	}
+	if _, err := p.GetPage(MaxPages); err == nil {
+		t.Error("expected error for a page that does not exist")
 	}
 }
 
@@ -141,7 +149,7 @@ func TestTableInsertAndScan(t *testing.T) {
 		},
 	}
 
-	table, err := InitTable(schema, pager, 0)
+	table, err := InitTable(schema, pager)
 	if err != nil {
 		t.Fatalf("InitTable: %v", err)
 	}

@@ -435,7 +435,7 @@ func TestParseError(t *testing.T) {
 	}
 }
 
-func TestParseRejectsMalformedStatement(t *testing.T) {
+func TestSafetyParseRejectsMalformedStatement(t *testing.T) {
 	tests := []struct {
 		input   string
 		wantErr string

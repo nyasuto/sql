@@ -125,7 +125,7 @@ func TestBTreeSplitLeaf(t *testing.T) {
 		},
 	}
 
-	table, err := InitTable(schema, pager, 0)
+	table, err := InitTable(schema, pager)
 	if err != nil {
 		t.Fatalf("InitTable: %v", err)
 	}
@@ -189,7 +189,7 @@ func TestBTreeFindByKey(t *testing.T) {
 		},
 	}
 
-	table, err := InitTable(schema, pager, 0)
+	table, err := InitTable(schema, pager)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -235,7 +235,7 @@ func TestBTreeDuplicateKey(t *testing.T) {
 		},
 	}
 
-	table, err := InitTable(schema, pager, 0)
+	table, err := InitTable(schema, pager)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -263,7 +263,7 @@ func TestBTreeInternalNodeSplit(t *testing.T) {
 		},
 	}
 
-	table, err := InitTable(schema, pager, 0)
+	table, err := InitTable(schema, pager)
 	if err != nil {
 		t.Fatalf("InitTable: %v", err)
 	}
@@ -336,7 +336,7 @@ func TestScanRowsInRange(t *testing.T) {
 		},
 	}
 
-	table, err := InitTable(schema, pager, 0)
+	table, err := InitTable(schema, pager)
 	if err != nil {
 		t.Fatal(err)
 	}

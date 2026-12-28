@@ -12,6 +12,11 @@ import (
 )
 
 func main() {
+	os.Exit(run())
+}
+
+// run returns the exit code.
+func run() (code int) {
 	fmt.Println("sqldb - SQLite-compatible database engine")
 	fmt.Println("Type SQL statements or .exit to quit.")
 
@@ -22,9 +27,15 @@ func main() {
 		pager, err = storage.OpenPager(os.Args[1])
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "Error opening database: %v\n", err)
-			os.Exit(1)
+			return 1
 		}
-		defer func() { _ = pager.Close() }()
+		defer func() {
+			// Changes made outside a transaction are written here.
+			if err := pager.Close(); err != nil {
+				fmt.Fprintf(os.Stderr, "Error saving database: %v\n", err)
+				code = 1
+			}
+		}()
 	} else {
 		pager = storage.NewMemoryPager()
 	}
@@ -32,7 +43,7 @@ func main() {
 	engine, err := vm.New(pager)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Error initializing database: %v\n", err)
-		os.Exit(1)
+		return 1
 	}
 	scanner := bufio.NewScanner(os.Stdin)
 
@@ -50,7 +61,7 @@ func main() {
 		if strings.HasPrefix(line, ".") {
 			if line == ".exit" {
 				fmt.Println("Bye!")
-				return
+				return 0
 			}
 			fmt.Printf("Unknown command: %s\n", line)
 			continue
@@ -80,4 +91,5 @@ func main() {
 			}
 		}
 	}
+	return 0
 }

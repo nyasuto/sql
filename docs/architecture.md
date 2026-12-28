@@ -113,23 +113,24 @@ ASTを受け取り、Storage Engineに対して実際のデータ操作を行う
 #### VM (`vm.go`)
 
 - **テーブルカタログ**: `map[string]*storage.Table` でテーブルメタデータを管理。ページ0に永続化
-- **ページ割り当て**: 新規テーブルのルートページは `nextPage` とPagerのページ数の大きいほうに置く（ページ分割はPagerから直接ページを取るため）
+- **ページ割り当て**: 新しいページは `Pager.AllocatePage` だけから取る。ほかの方法でページ番号を決めると、別のテーブルのページを上書きする
+- **行の選択**: WHERE を持つ文（SELECT、集約、UPDATE、DELETE）は、すべて `matchRows` で対象の行を選ぶ。インデックスなどの絞り込みはここに足す。絞り込みは読む行を減らすだけで、WHERE は必ず評価し直す
+  - **PK最適化**: `WHERE id = N` や `WHERE id >= A AND id <= B` は `ScanRowsInRange` で必要な範囲だけを読む。負のキーはフルスキャンになる
 - **CREATE TABLE**: スキーマ定義を構築し、B-Treeのルートページを初期化。カタログに永続化
 - **DROP TABLE**: テーブルカタログから除去し、カタログをページ0に再保存
 - **INSERT**: 値をRowに変換し、テーブルのB-Treeに挿入。カラムリスト付きINSERTで省略カラムにはNULLをセット
 - **SELECT**: B-Tree走査で行を取得し、WHERE条件でフィルタ、ORDER BYソート、LIMIT/OFFSETを適用し、カラム射影して結果を返却
-  - **PK等値最適化**: `WHERE id = N` の場合、`FindRowByKey` でO(log n)検索
-  - **PK範囲最適化**: `WHERE id >= A AND id <= B` の場合、`ScanRowsInRange` で範囲スキャン
   - **集約クエリ**: SELECT句に `COUNT(*)`, `MIN(col)`, `MAX(col)`, `SUM(col)`, `AVG(col)` を検出した場合、専用の集約パスで実行
 - **UPDATE**: 削除+再挿入方式。WHERE条件で対象行を特定し、SET句の値を適用
-- **DELETE**: PK等値条件での最適化削除、フルスキャン+WHERE評価による条件付き削除、WHERE無しの全件削除に対応
+- **DELETE**: 対象行のキーを1つずつB-Treeから削除
 - **トランザクション**: `BEGIN` / `COMMIT` / `ROLLBACK` によるトランザクション制御。WALによるクラッシュリカバリ
 
 #### WHERE評価
 
 - `evalWhere`: AND/ORの短絡評価を実装
 - `evalComparison`: 左辺・右辺の値を解決し、型に応じた比較を実行。NULL含む比較は常にfalse（SQL標準準拠）
-- `compareValues`: INTEGER同士は数値比較、それ以外は文字列比較。NULLは最小値として扱う
+- `compareOperands`（`operand.go`）: SQLiteと同じく、列の型に相手の値を合わせてから比べる。INTEGERの列なら `'10'` も数値として、TEXTの列なら `10` も文字列として扱う
+- `compareValues`: ORDER BY、MIN、MAX用に、同じ列の2つの値を比べる。NULLは最小値として扱う
 - `IS NULL` / `IS NOT NULL`: NULLの判定
 - `LIKE` / `NOT LIKE`: `%`（0文字以上）/ `_`（1文字）ワイルドカードによるパターンマッチ（大文字小文字非区別）
 
@@ -146,7 +147,9 @@ ASTを受け取り、Storage Engineに対して実際のデータ操作を行う
 - **インメモリモード**: ファイルなしで動作可能（テスト用）
 - **ファイルモード**: OS ファイルに対してページ単位で `ReadAt`/`WriteAt`
 - **ページキャッシュ**: 一度読み込んだページはメモリに保持
-- **フラッシュ**: `Flush()` で全ダーティページをディスクに書き出し、`fsync` を実行
+- **ページの追加**: `AllocatePage()` だけが新しいページを作る。`GetPage()` は存在しないページをエラーにする
+- **書き出し**: ディスクへの書き込みは `Flush()` の1か所だけで、`CommitTransaction()` も `Close()` もここを通る。変更のあるページをWALで守りながら書き、全部書けるか、何も変わらないかのどちらかになる
+- **ロック**: 開いている間はファイルをロックし、2つ目の `OpenPager` は `ErrLocked` になる（Windowsを除く）
 - **トランザクション**: `BeginTransaction()` / `CommitTransaction()` / `RollbackTransaction()` でWALベースのトランザクション制御
 
 #### Catalog (`catalog.go`)
@@ -155,7 +158,7 @@ ASTを受け取り、Storage Engineに対して実際のデータ操作を行う
 
 - **シリアライズ**: テーブル名、カラム定義、ルートページ番号、NextRowIDをバイナリ形式でページ0に保存
 - **デシリアライズ**: DB再オープン時にページ0からテーブル定義を復元
-- **マジックナンバー**: `0x53514C43`（"SQLC"）で有効なカタログを識別
+- **マジックナンバー**: `0x53514C43`（"SQLC"）で有効なカタログを識別。違うファイルは `ErrNotDatabase` で開かない
 
 #### WAL (`wal.go`)
 
@@ -165,7 +168,8 @@ Write-Ahead Loggingによる障害復旧基盤。
 - **コミットの順序**: WALを保存して同期 → 変更ページを書いて同期 → コミットマーカーを書いて同期 → WALを削除
 - **コミットマーカー**: `0x434F4D54`（"COMT"）でトランザクションの完了を記録
 - **書き込みの失敗**: データベースファイルを書いている途中で失敗したらWALを残し、開き直すまでそのPagerを使えなくする
-- **クラッシュリカバリ**: DB再オープン時にコミットマーカーなしのWALを検出した場合、before-imageからデータファイルを復元
+- **クラッシュリカバリ**: DB再オープン時にコミットマーカーなしのWALを検出した場合、before-imageからデータファイルを復元し、元のページ数まで切り詰める
+- **テスト**: ファイル操作は `fileSystem` インターフェース（`file.go`）を通す。テストは `crashFS`（`crashfs_test.go`）に差し替え、すべての書き込みと同期の途中で止めて、強制終了と電源断のあとの状態を確かめる
 - **WALファイル名**: `database.db-wal`（データベースファイル名 + `-wal`）
 
 #### Table (`table.go`)
